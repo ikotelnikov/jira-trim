@@ -67,7 +67,7 @@
   function urlChanged() {
     if(location.href===lastUrl) return;
     lastUrl=location.href;closeEditor();restore();
-    refresh();
+    return refresh();
   }
   // URL-only polling is cheap and catches pushState in the page's isolated JS world.
   setInterval(urlChanged,400);
@@ -77,7 +77,13 @@
     if(!trusted) return false;
     if(payload.type==='JIRA_TRIM_REFRESH') {refresh().then(()=>respond({ok:true}));return true;}
     if(payload.type==='JIRA_TRIM_EDIT') {
-      refresh().then(()=>{
+      const requestedUrl=location.href;
+      // Reconcile pending navigation before a new session owns the current URL.
+      (urlChanged() || refresh()).then(()=>{
+        if(location.href!==requestedUrl || location.href!==lastUrl) {
+          urlChanged();
+          return respond({ok:false,error:'Page changed. Reopen the editor on the current page.'});
+        }
         if(!site) return respond({ok:false,error:'Approve this site in Settings first.'});
         if(editor) {closeEditor();apply();}
         else if(window.JiraTrimEditor) {
