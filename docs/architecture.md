@@ -13,7 +13,11 @@ The directly loadable MV3 runtime lives in `extension/` and has no external runt
 
 `chrome.storage.local.jiraTrimConfig` stores `{version:1, sites:[]}`. Each site has `id`, normalized `baseUrl`, `enabled`, `scope` (`issues` or `all`) and `rules`.
 
-A rule has `id`, `enabled`, `label`, `mode` (`block` or `heading`), `locator` (`{kind:'testid'|'id'|'path', value}`), `ancestors` (0..3), and an optional `boundary` string. Labels are display metadata, not match authority. `boundary` records the selected outer container's structural signature, not field values. It is rechecked before any ancestor target is reused. Missing/stale proof safely narrows to the unique anchor instead of blindly climbing parents. Old version-1 ancestor rules without proof remain readable but narrow until recreated.
+A rule has `id`, `enabled`, `label`, `mode` (`block` or `heading`), `locator` (a unique `testid`/`id`, a legacy/new bounded `path`, or a scoped `relative` locator), `ancestors` (0..3), an optional `condition` (`empty` or `always`), and an optional `boundary` string. Absent conditions remain absent during canonical validation and mean unconditional hiding, preserving legacy compare-and-swap snapshots. Labels are display metadata, not match authority. `boundary` records the selected outer container's structural signature, not field values. It is rechecked before any ancestor target is reused. Missing/stale proof safely narrows to the unique anchor instead of blindly climbing parents. Old version-1 ancestor rules without proof remain readable but narrow until recreated.
+
+New relative locators contain `{kind:"relative",anchor:{kind:"testid"|"id",value},value,proof}`. Their relative path is capped at eight safe tag/position steps and checked under a unique safe stable ancestor. Interchangeable same-tag siblings are not guessed. New shallow structural paths can carry `proof`; ambiguity or shape drift fails open. Previously saved version-1 locators remain readable.
+
+Empty-only rules inspect value content independently of their own hidden layout. Field labels, known placeholders and decorative icons are not values; meaningful text, actual form values and media/attachments are. Unknown content is handled conservatively. Character-data, input/change and focus events cause reevaluation along with DOM remounts. The condition is restricted to recognized Jira fields, not arbitrary panels.
 
 ## Messages
 

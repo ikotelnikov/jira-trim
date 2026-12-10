@@ -5,14 +5,14 @@
   const find=id=>document.querySelector('[data-testid="'+id+'"]');
   const status=document.getElementById('status');
   let busy=false;
-  async function send(payload){const result=await chrome.runtime.sendMessage(payload);if(!result?.ok){const error=new Error(result?.error||'Не удалось открыть настройки.');error.conflict=result?.conflict===true;throw error;}return result;}
+  async function send(payload){const result=await chrome.runtime.sendMessage(payload);if(!result?.ok){const error=new Error(result?.error||'Could not open settings.');error.conflict=result?.conflict===true;throw error;}return result;}
   async function get(){return (await send({type:'JIRA_TRIM_GET_CONFIG'})).config;}
   async function change(mutate){
     const expectedConfig=await get(),config=JSON.parse(JSON.stringify(expectedConfig));mutate(config);
     let result;
     try {result=await send({type:'JIRA_TRIM_SET_CONFIG',config:Core.validateConfig(config),expectedConfig});}
     catch(error){if(error.conflict)render(await get());throw error;}
-    render(result.config);status.textContent='Сохранено.';
+    render(result.config);status.textContent='Saved.';
     return result.config;
   }
   async function action(work){
@@ -21,21 +21,21 @@
   }
   function render(config){
     const list=find('trim-sites');list.replaceChildren();
-    if(!config.sites.length){list.textContent='Пока нет разрешённых сайтов. Добавьте первый выше.';return;}
+    if(!config.sites.length){list.textContent='No approved sites yet. Add your first site above.';return;}
     for(const site of config.sites){
       const section=document.createElement('article');section.className='site';section.dataset.siteId=site.id;
       const title=document.createElement('h3');title.textContent=site.baseUrl;
       const controls=document.createElement('div');controls.className='row';
       const label=document.createElement('label');label.className='check';
       const enabled=document.createElement('input');enabled.type='checkbox';enabled.checked=site.enabled;enabled.dataset.testid='trim-site-enable';
-      label.append(enabled,document.createTextNode('Включён'));
+      label.append(enabled,document.createTextNode('Enabled'));
       enabled.onchange=()=>{
         // Do not await storage before opening the native permission prompt.
         const permission=enabled.checked?chrome.permissions.request({origins:[new URL(site.baseUrl).origin+'/*']}):Promise.resolve(true);
-        action(async()=>{if(!await permission){enabled.checked=false;throw new Error('Доступ не разрешён. Сайт остаётся выключенным.');}await change(config=>{const target=config.sites.find(item=>item.id===site.id);if(target)target.enabled=enabled.checked;});});
+        action(async()=>{if(!await permission){enabled.checked=false;throw new Error('Permission denied. The site remains disabled.');}await change(config=>{const target=config.sites.find(item=>item.id===site.id);if(target)target.enabled=enabled.checked;});});
       };
-      const scope=document.createElement('span');scope.className='muted';scope.textContent=site.scope==='issues'?'Все страницы задач':'Все страницы';
-      const remove=document.createElement('button');remove.textContent='Удалить сайт';remove.dataset.testid='trim-site-remove';
+      const scope=document.createElement('span');scope.className='muted';scope.textContent=site.scope==='issues'?'All issue pages':'All pages';
+      const remove=document.createElement('button');remove.textContent='Remove site';remove.dataset.testid='trim-site-remove';
       remove.onclick=()=>action(async()=>{
         const config=await change(config=>{config.sites=config.sites.filter(item=>item.id!==site.id);});
         const origin=new URL(site.baseUrl).origin;
@@ -43,15 +43,15 @@
       });
       controls.append(label,scope,remove);section.append(title,controls);list.append(section);
       const rules=document.createElement('ul');rules.className='rules';
-      if(!site.rules.length){const empty=document.createElement('p');empty.className='muted';empty.textContent='Правил пока нет. Настройте страницу через значок расширения.';section.append(empty);}
+      if(!site.rules.length){const empty=document.createElement('p');empty.className='muted';empty.textContent='No rules yet. Configure a page using the extension icon.';section.append(empty);}
       for(const rule of site.rules){
         const row=document.createElement('li');row.className='rule';
         const label=document.createElement('label');label.className='check';
         const toggle=document.createElement('input');toggle.type='checkbox';toggle.checked=rule.enabled;toggle.dataset.testid='trim-rule-enable';
-        label.append(toggle,document.createTextNode(rule.label+' · '+(rule.mode==='heading'?'заголовок':'блок')));
+        label.append(toggle,document.createTextNode(rule.label+' · '+(rule.mode==='heading'?'heading':'block')+(rule.condition==='empty'?' · when empty':'')));
         toggle.onchange=()=>action(()=>change(config=>{const target=config.sites.find(item=>item.id===site.id)?.rules.find(item=>item.id===rule.id);if(target)target.enabled=toggle.checked;}));
-        const identity=document.createElement('code');identity.className='identity';identity.textContent=rule.locator.kind+': '+rule.locator.value+(rule.ancestors?' · родителей: '+rule.ancestors:'');
-        const remove=document.createElement('button');remove.textContent='Удалить правило';remove.dataset.testid='trim-rule-remove';
+        const identity=document.createElement('code');identity.className='identity';identity.textContent=rule.locator.kind+': '+rule.locator.value+(rule.ancestors?' · parents: '+rule.ancestors:'');
+        const remove=document.createElement('button');remove.textContent='Remove rule';remove.dataset.testid='trim-rule-remove';
         remove.onclick=()=>action(()=>change(config=>{const target=config.sites.find(item=>item.id===site.id);if(target)target.rules=target.rules.filter(item=>item.id!==rule.id);}));
         row.append(label,identity,remove);rules.append(row);
       }
@@ -65,9 +65,9 @@
     const scope=find('trim-scope').value;
     const permission=chrome.permissions.request({origins:[new URL(baseUrl).origin+'/*']});
     action(async()=>{
-      if(!await permission)throw new Error('Доступ не разрешён. Сайт не добавлен.');
+      if(!await permission)throw new Error('Permission denied. The site was not added.');
       await change(config=>{
-        if(config.sites.some(site=>site.baseUrl===baseUrl))throw new Error('Этот базовый URL уже добавлен.');
+        if(config.sites.some(site=>site.baseUrl===baseUrl))throw new Error('This base URL has already been added.');
         config.sites.push({id:Array.from(crypto.getRandomValues(new Uint8Array(16)),byte=>byte.toString(16).padStart(2,'0')).join(''),baseUrl,enabled:true,scope,rules:[]});
       });find('trim-base-url').value='';
     });

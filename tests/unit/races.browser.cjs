@@ -70,7 +70,7 @@ test('real two stale editors cannot overwrite the first editor save',async()=>re
   const results=await worker.evaluate(()=>saveProbe.results),after=await read();
   assert.deepEqual(after,first,'second editor cannot replace the first saved rules');
   assert.equal(results[1].conflict,true);
-  await other.getByRole('status').filter({hasText:'изменились'}).waitFor();
+  await other.getByRole('status').filter({hasText:'changed'}).waitFor();
   await worker.evaluate(()=>refreshHold.release());
   await other.getByTestId('trim-toolbar').waitFor({state:'detached'});
 }));
@@ -104,7 +104,7 @@ test('real stale options disable rejects visibly without overwriting a concurren
   await options.evaluate(()=>window.releaseSettings());await options.waitForFunction(()=>!!window.settingsResult);
   const after=await read();
   assert.deepEqual(after,saved,'older settings snapshot must not lose the saved rule or silently disable it');
-  await options.waitForFunction(()=>document.getElementById('status').textContent.includes('изменились'));
+  await options.waitForFunction(()=>document.getElementById('status').textContent.includes('changed'));
   assert.equal(await options.getByTestId('trim-site-enable').isChecked(),true,'conflict re-reads current state');
   await options.getByTestId('trim-site-enable').uncheck();await until(async()=>!(await read()).sites[0].enabled);
   assert.equal((await read()).sites[0].rules.length,1,'explicit retry preserves latest rules');

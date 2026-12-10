@@ -8,7 +8,7 @@
     const history=[];
     function snapshot() {history.push(clone(rules));if(history.length>100)history.shift();}
     function undo() {if(busy||!history.length)return;rules=history.pop();options.apply(rules);renderRules();draw(selected);}
-    const host=document.createElement('div'); host.id='jira-trim-root';
+    const host=document.createElement('div'); host.id='jira-trim-root';host.lang='en';
     host.style.cssText='all:initial!important;position:fixed!important;inset:0!important;z-index:2147483647!important;pointer-events:none!important;';
     const shadow=host.attachShadow({mode:'open'});
     shadow.innerHTML=`<style>
@@ -16,10 +16,11 @@
       .panel{font:13px/1.45 system-ui,-apple-system,sans-serif;color:#172b4d;color-scheme:light;pointer-events:auto;position:fixed;bottom:18px;left:50%;transform:translateX(-50%);width:min(760px,calc(100vw - 24px));background:#fff;border:1px solid #dfe1e6;border-radius:16px;box-shadow:0 12px 48px #091e4240;padding:14px 16px}
       .row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.top{justify-content:space-between;margin-bottom:8px}.brand{font-weight:750}.muted{color:#626f86;font-size:12px}.selected{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin:8px 0}input{font:inherit;width:100%;border:1px solid #dfe1e6;border-radius:8px;padding:7px 10px}.search-results{max-height:120px;overflow:auto;display:grid;gap:4px;margin-top:4px}.search-results button{text-align:left;overflow-wrap:anywhere;font-size:12px}
       button{font:inherit;cursor:pointer;background:#f1f2f4;border:1px solid #dfe1e6;border-radius:8px;color:#172b4d;min-height:34px;padding:6px 11px}button:hover{background:#dce7ff}button:focus-visible,input:focus-visible,a:focus-visible{outline:2px solid #0c66e4;outline-offset:2px}button:disabled{opacity:.45;cursor:default}.primary{background:#0c66e4;color:white;border-color:#0c66e4}.primary:hover{background:#0055cc}.spacer{flex:1}.footer{border-top:1px solid #f1f2f4;padding-top:9px;margin-top:10px;font-size:11px;color:#626f86}a{color:#0c66e4}.error{color:#ae2a19;margin:5px 0}.outline{position:fixed;pointer-events:none;border:2px solid #0c66e4;background:#0c66e411;border-radius:4px;display:none}.rules{max-height:120px;overflow:auto;display:grid;gap:5px;margin-top:8px}.rule{display:flex;align-items:center;gap:8px}.rule span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.rule button{min-height:28px;padding:3px 8px}
-    </style><div class="outline"></div><section class="panel" data-testid="trim-toolbar" role="region" aria-label="Редактор Jira Trim"><div class="row top"><span class="brand">Jira Trim</span><span class="muted">Выберите поле на странице · изменения только для вас</span></div><div class="row"><input data-testid="trim-search" type="search" aria-label="Найти поле по названию" placeholder="Найти поле по названию" autocomplete="off"></div><div class="search-results" aria-live="polite"></div><div class="selected" data-testid="trim-selected">Выберите блок на странице</div><div class="row"><button data-testid="trim-hide-block" disabled>Скрыть блок</button><button data-testid="trim-hide-heading" disabled>Только заголовок</button><button data-testid="trim-narrow" disabled title="Меньшая граница">− Уже</button><button data-testid="trim-widen" disabled title="Родительский контейнер">+ Шире</button><span class="spacer"></span><button data-testid="trim-undo" disabled aria-label="Отменить шаг" title="Отменить шаг · Ctrl+Z / Cmd+Z">↶</button><button data-testid="trim-save" class="primary">Готово</button><button data-testid="trim-cancel">Отмена</button></div><div class="error" role="status" aria-live="polite"></div><div class="rules" aria-label="Скрытые блоки"></div><div class="footer row"><span class="scope"></span><span class="spacer"></span><a target="_blank" rel="noopener" href="${chrome.runtime.getURL('options.html')}">Настройки</a></div></section>`;
+      .check{display:inline-flex;align-items:center;gap:5px;font-size:12px;white-space:nowrap}.check input{width:14px;height:14px;margin:0;padding:0;accent-color:#0c66e4}.condition{margin-bottom:8px}.condition-hint{font-size:11px}
+    </style><div class="outline"></div><section class="panel" data-testid="trim-toolbar" role="region" aria-label="Jira Trim editor"><div class="row top"><span class="brand">Jira Trim</span><span class="muted">Select a field on the page · changes only affect your view</span></div><div class="row"><input data-testid="trim-search" type="search" aria-label="Find a field by name" placeholder="Find a field by name" autocomplete="off"></div><div class="search-results" aria-live="polite"></div><div class="selected" data-testid="trim-selected">Select a block on the page</div><div class="row condition"><label class="check"><input type="checkbox" data-testid="trim-only-empty" disabled title="Available for Jira fields only, not generic panels."> Hide when empty</label><span class="muted condition-hint">Available for Jira fields only, not generic panels.</span></div><div class="row"><button data-testid="trim-hide-block" disabled>Hide block</button><button data-testid="trim-hide-heading" disabled>Heading only</button><button data-testid="trim-narrow" disabled title="Smaller boundary">− Narrower</button><button data-testid="trim-widen" disabled title="Parent container">+ Wider</button><span class="spacer"></span><button data-testid="trim-undo" disabled aria-label="Undo step" title="Undo step · Ctrl+Z / Cmd+Z">↶</button><button data-testid="trim-save" class="primary">Done</button><button data-testid="trim-cancel">Cancel</button></div><div class="error" role="status" aria-live="polite"></div><div class="rules" aria-label="Rules"></div><div class="footer row"><span class="scope"></span><span class="spacer"></span><a target="_blank" rel="noopener" href="${chrome.runtime.getURL('options.html')}">Settings</a></div></section>`;
     const find=id=>shadow.querySelector('[data-testid="'+id+'"]');
     const error=shadow.querySelector('.error'), outline=shadow.querySelector('.outline');
-    shadow.querySelector('.scope').textContent=(options.site.scope==='issues'?'Все страницы задач':'Все страницы')+' · '+options.site.baseUrl;
+    shadow.querySelector('.scope').textContent=(options.site.scope==='issues'?'All issue pages':'All pages')+' · '+options.site.baseUrl;
     function draw(candidate) {
       const target=candidate?.element;
       if(!target?.isConnected || !target.getClientRects().length) {outline.style.display='none';return;}
@@ -28,31 +29,44 @@
     }
     function select(candidate) {
       selected=candidate;hovered=null;draw(candidate);
-      find('trim-selected').textContent=candidate?DOM.labelFor(candidate.anchor)+' · '+(candidate.anchor.getAttribute('data-testid')||candidate.anchor.id||candidate.anchor.tagName):'Выберите блок на странице';
+      find('trim-selected').textContent=candidate?DOM.labelFor(candidate.anchor)+' · '+(candidate.anchor.getAttribute('data-testid')||candidate.anchor.id||candidate.anchor.tagName):'Select a block on the page';
       find('trim-hide-block').disabled=!candidate;
       find('trim-hide-heading').disabled=!candidate;
       find('trim-widen').disabled=!DOM.wider(candidate);
       find('trim-narrow').disabled=!DOM.narrower(candidate);
+      const supports=DOM.isField(candidate?.anchor);
+      find('trim-only-empty').disabled=!supports;
+      find('trim-only-empty').checked=false;
+      const hint=supports?'Hide this field only when its value is empty.':'Available for Jira fields only, not generic panels.';
+      find('trim-only-empty').title=hint;shadow.querySelector('.condition-hint').textContent=hint;
     }
     function renderRules() {
       find('trim-undo').disabled=history.length===0;
       const list=shadow.querySelector('.rules');list.replaceChildren();
       for(const rule of rules) {
         const row=document.createElement('div');row.className='rule';
-        const label=document.createElement('span');label.textContent=(rule.enabled?'Скрыт: ':'Выключено: ')+rule.label+(rule.mode==='heading'?' · заголовок':' · блок');
+        const label=document.createElement('span');label.textContent=(!rule.enabled?'Disabled: ':rule.condition==='empty'?'When empty: ':'Hidden: ')+rule.label+(rule.mode==='heading'?' · heading':' · block');
         label.title=rule.locator.value;
-        const restore=document.createElement('button');restore.textContent='Восстановить';restore.setAttribute('aria-label','Восстановить '+rule.label);
+        const conditionLabel=document.createElement('label');conditionLabel.className='check';
+        const condition=document.createElement('input');condition.type='checkbox';condition.dataset.testid='trim-rule-only-empty';condition.checked=rule.condition==='empty';condition.disabled=!DOM.supportsEmpty(rule);
+        condition.title=condition.disabled?'Available for Jira fields only, not generic panels.':'Hide this field only when its value is empty.';
+        condition.setAttribute('aria-label','Hide when empty: '+rule.label);
+        condition.onchange=()=>{if(busy){condition.checked=rule.condition==='empty';return;}snapshot();rule.condition=condition.checked?'empty':'always';options.apply(rules);renderRules();draw(selected);};
+        conditionLabel.append(condition,document.createTextNode('Hide when empty'));
+        const restore=document.createElement('button');restore.textContent='Restore';restore.setAttribute('aria-label','Restore '+rule.label);
         restore.onclick=()=>{if(busy)return;snapshot();rules=rules.filter(item=>item.id!==rule.id);options.apply(rules);renderRules();};
-        row.append(label,restore);list.append(row);
+        row.append(label,conditionLabel,restore);list.append(row);
       }
     }
     function hide(mode) {
       if(!selected || busy) return;
       try {
-        const rule=DOM.makeRule(selected,mode);
-        if(!DOM.resolveRule(rule).length) throw new Error('Безопасный заголовок не найден. Выберите его точнее или скройте блок.');
+        const rule=DOM.makeRule(selected,mode,find('trim-only-empty').checked?'empty':undefined);
+        if(!DOM.resolveRule({...rule,condition:'always'}).length) throw new Error('No safe heading found. Select it more precisely or hide the block.');
         const same=item=>item.mode===rule.mode&&item.ancestors===rule.ancestors&&JSON.stringify(item.locator)===JSON.stringify(rule.locator);
-        if(!rules.some(same)) {snapshot();rules.push(rule);}
+        const existing=rules.findIndex(same);
+        if(existing<0) {snapshot();rules.push(rule);}
+        else if(rules[existing].condition!==rule.condition || !rules[existing].enabled){snapshot();rules[existing]={...rule,id:rules[existing].id};}
         options.apply(rules);renderRules();error.textContent='';draw(selected);
       } catch(problem) {error.textContent=problem.message;}
     }
@@ -63,7 +77,7 @@
       if(own(event))return;
       intercept(event);
       const candidate=DOM.candidateFrom(event.target);
-      if(!candidate) {error.textContent='Выберите отдельное поле, а не навигацию или всю страницу.';return;}
+      if(!candidate) {error.textContent='Select an individual field, not navigation or the whole page.';return;}
       select(candidate);error.textContent='';
     }
     find('trim-hide-block').onclick=()=>hide('block');find('trim-hide-heading').onclick=()=>hide('heading');
@@ -78,7 +92,7 @@
         button.onclick=()=>{select(candidate);list.replaceChildren();find('trim-search').value='';candidate.element.scrollIntoView({block:'center',behavior:'instant'});draw(candidate);};
         list.append(button);
       }
-      if(find('trim-search').value.trim()&&!list.children.length)list.textContent='Поле не найдено на этой странице. Выберите его мышью.';
+      if(find('trim-search').value.trim()&&!list.children.length)list.textContent='No matching field on this page. Select it with the pointer.';
     };
     function keydown(event) {
       const editable=event.composedPath().some(node=>node instanceof Element && node.matches('input,textarea,select,[contenteditable]:not([contenteditable="false"]),[role="textbox"]'));
@@ -90,7 +104,7 @@
     find('trim-cancel').onclick=()=>{if(!busy)options.onCancel();};
     find('trim-save').onclick=async()=>{
       if(busy)return;busy=true;find('trim-save').disabled=true;
-      try {await options.onSave(clone(rules));} catch(problem) {error.textContent='Не удалось сохранить: '+problem.message;}
+      try {await options.onSave(clone(rules));} catch(problem) {error.textContent='Could not save: '+problem.message;}
       finally {busy=false;find('trim-save').disabled=false;}
     };
     document.addEventListener('pointermove',move,true);document.addEventListener('click',pick,true);

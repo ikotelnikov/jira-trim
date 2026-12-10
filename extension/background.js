@@ -18,7 +18,7 @@ async function allowedSite(config, url) {
   return null;
 }
 async function contentSite(sender, config) {
-  if (!contentSender(sender)) throw new Error('Недопустимый отправитель.');
+  if (!contentSender(sender)) throw new Error('Invalid sender.');
   const tab = await chrome.tabs.get(sender.tab.id);
   // Recheck the live tab as well as the sending document after SPA navigation.
   const site = await allowedSite(config, sender.url);
@@ -32,34 +32,34 @@ function serialized(work) {
   return result;
 }
 async function handle(message,sender) {
-  if (!message || typeof message.type !== 'string') throw new Error('Некорректный запрос.');
+  if (!message || typeof message.type !== 'string') throw new Error('Invalid request.');
   if (message.type === 'JIRA_TRIM_GET_CONTEXT') {
     const site = await contentSite(sender,await readConfig());
     return {ok:true,site};
   }
   if (message.type === 'JIRA_TRIM_SAVE_RULES') return serialized(async()=>{
     const config=await readConfig(), site=await contentSite(sender,config);
-    if (!site || site.id !== message.siteId) throw new Error('Сайт больше не разрешён.');
+    if (!site || site.id !== message.siteId) throw new Error('This site is no longer approved.');
     const expected=Core.validateConfig({version:1,sites:[message.expectedSite]}).sites[0];
     // Validate the editor's opening snapshot inside the write queue, not when
     // receiving the request: settings or another editor may have won meanwhile.
-    if(JSON.stringify(expected)!==JSON.stringify(site))return {ok:false,conflict:true,error:'Настройки сайта изменились. Откройте редактор заново.'};
+    if(JSON.stringify(expected)!==JSON.stringify(site))return {ok:false,conflict:true,error:'Site settings changed. Reopen the editor.'};
     site.rules=Core.validateRules(message.rules);
     await chrome.storage.local.set({[KEY]:config});
     return {ok:true,site};
   });
-  if (!extensionSender(sender)) throw new Error('Доступ только из расширения.');
+  if (!extensionSender(sender)) throw new Error('Access is restricted to the extension.');
   if (message.type === 'JIRA_TRIM_SET_CONFIG') return serialized(async()=>{
     const config=Core.validateConfig(message.config);
     const expected=Core.validateConfig(message.expectedConfig),current=await readConfig();
     // Compare inside the same queue as content saves. Never merge an older
     // snapshot: that could resurrect an explicitly deleted site or rule.
-    if(JSON.stringify(expected)!==JSON.stringify(current))return {ok:false,conflict:true,error:'Настройки изменились в другой вкладке. Повторите действие.'};
+    if(JSON.stringify(expected)!==JSON.stringify(current))return {ok:false,conflict:true,error:'Settings changed in another tab. Try again.'};
     for (const site of config.sites.filter(site=>site.enabled)) {
       const retained=current.sites.find(previous=>previous.id===site.id && previous.enabled && previous.baseUrl===site.baseUrl && previous.scope===site.scope);
       // Revoked entries may stay dormant while the user cleans up settings.
       // Only a new approval/enabled scope needs a grant at write time.
-      if (!retained && !await chrome.permissions.contains({origins:[new URL(site.baseUrl).origin+'/*']})) throw new Error('Сначала разрешите доступ к сайту.');
+      if (!retained && !await chrome.permissions.contains({origins:[new URL(site.baseUrl).origin+'/*']})) throw new Error('Approve access to the site first.');
     }
     await chrome.storage.local.set({[KEY]:config});
     await syncSites();
@@ -75,7 +75,7 @@ async function handle(message,sender) {
     await chrome.tabs.sendMessage(tab.id,{type:'JIRA_TRIM_EDIT'});
     return {ok:true};
   }
-  throw new Error('Неизвестный запрос.');
+  throw new Error('Unknown request.');
 }
 let syncing = Promise.resolve();
 function syncSites() {
