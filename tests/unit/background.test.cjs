@@ -48,6 +48,18 @@ test('content saves require an exact editor baseline and serialize competing edi
     assert.equal(h.stored.jiraTrimConfig.sites[0].rules[0].id,'first');
   }
 });
+test('condition metadata survives worker roundtrips and participates in CAS without adding legacy defaults',async()=>{
+  const initial=config(),rule={id:'legacy',enabled:true,label:'Original Jira label',mode:'block',locator:{kind:'testid',value:'work-item-field.rich-text.environment.unpinned-field'},ancestors:0};
+  initial.sites[0].rules=[rule];const h=harness(initial);
+  const baseline=JSON.parse(JSON.stringify((await h.send({type:'JIRA_TRIM_GET_CONTEXT'},contentSender)).site));
+  assert.deepEqual(baseline,initial.sites[0]);assert.equal(Object.hasOwn(baseline.rules[0],'condition'),false);
+  const saved=await h.send({type:'JIRA_TRIM_SAVE_RULES',siteId:'one',expectedSite:baseline,rules:[{...rule,condition:'empty'}]},contentSender);assert.equal(saved.ok,true);
+  const latest=JSON.parse(JSON.stringify((await h.send({type:'JIRA_TRIM_GET_CONFIG'},extensionSender)).config));assert.equal(latest.sites[0].rules[0].condition,'empty');
+  const stale=await h.send({type:'JIRA_TRIM_SAVE_RULES',siteId:'one',expectedSite:baseline,rules:[rule]},contentSender);assert.equal(stale.conflict,true);assert.match(stale.error,/Site settings changed/);
+  const desired=structuredClone(latest);desired.sites[0].rules[0].enabled=false;
+  assert.equal((await h.send({type:'JIRA_TRIM_SET_CONFIG',config:desired,expectedConfig:latest},extensionSender)).ok,true);
+  assert.deepEqual(JSON.parse(JSON.stringify(h.stored.jiraTrimConfig)),desired,'settings writes preserve the condition and worker durable readback matches');
+});
 test('settings compare-and-set rejects stale snapshots, missing baselines and deleted-site resurrection',async()=>{
   const h=harness(config());
   const before=structuredClone((await h.send({type:'JIRA_TRIM_GET_CONFIG'},extensionSender)).config);

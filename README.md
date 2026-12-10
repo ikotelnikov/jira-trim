@@ -2,7 +2,7 @@
 
 An open-source, local-only Chrome extension that removes Jira UI clutter **for you**, without changing Jira records or your teammates' views.
 
-**Early MVP · MIT · Manifest V3 · no server · no telemetry · no runtime dependencies.** UI language: Russian.
+**Early MVP · MIT · Manifest V3 · no server · no telemetry · no runtime dependencies.** UI language: English.
 
 ## Install
 
@@ -10,23 +10,30 @@ An open-source, local-only Chrome extension that removes Jira UI clutter **for y
 2. Open `chrome://extensions` and enable **Developer mode**.
 3. Click **Load unpacked** and select the extracted directory containing `manifest.json` (or this repository's `extension/` folder).
 4. First-run settings open automatically. Add your Jira base URL, such as `https://jira.example.com` or `https://jira.example.com/jira`, and approve Chrome's site-access prompt.
-5. Keep the default **На всех страницах задач** scope unless you deliberately want to configure other pages. Pin Jira Trim to your Chrome toolbar.
+5. Keep the default **All issue pages** scope unless you deliberately want to configure other pages. Pin Jira Trim to your Chrome toolbar.
 
 No npm install or build is needed to use the extension. It is not published to the Chrome Web Store.
 
+## Update without losing rules
+
+For an existing unpacked installation, replace the files **in the same installation folder**, then click the extension's reload button in `chrome://extensions` and reload your Jira tabs. Do not remove/reinstall the extension or load it from a different path if you want to retain its local identity and rules. Existing unconditional rules remain unconditional; enable **Hide when empty** explicitly where wanted.
+
 ## Pick what disappears
 
-Open a matching issue and click **Jira Trim → Настроить страницу**.
+Open a matching issue and click **Jira Trim → Configure page**.
 
 - Hover to highlight a candidate; click to select it without activating Jira's field editor.
-- **Скрыть блок** hides the entire field/panel and its safe padded wrapper. Remaining content moves up.
-- **Только заголовок** hides a label while preserving the field value. Headers containing essential buttons are protected; select a safe text label or hide the block instead.
-- **Уже / Шире** adjusts the selected container within safety bounds.
+- **Hide block** hides the entire field/panel and its safe padded wrapper. Remaining content moves up.
+- **Heading only** hides a label while preserving the field value. Headers containing essential buttons are protected; select a safe text label or hide the block instead.
+- **Narrower / Wider** adjusts the selected container within safety bounds.
 - Search finds mounted Jira fields/panels by name or identifier locally. Matching results are explicitly selected, not automatically hidden. Identical names remain separate fields.
+- **Hide when empty** is available for Jira fields. Enable it before hiding, or change the condition beside an existing field rule in the editor. A rule applies only while the value is empty; adding a value restores the field automatically. Zero, false and attachments count as values. Generic panels cannot use this condition. Condition changes are drafts until **Done**, and support undo/cancel.
 - **Ctrl+Z / Cmd+Z** undoes an editor change. Native undo in text inputs is left alone.
-- **Готово** saves; **Отмена** discards the session. Escape clears a selection; a second Escape cancels.
-- Reopen the editor to restore a rule, or use **Настройки** to disable/delete rules and sites.
+- **Done** saves; **Cancel** discards the session. Escape clears a selection; a second Escape cancels.
+- Reopen the editor to restore a rule, or use **Settings** to disable/delete rules and sites.
 - If another tab changes settings while a settings action is in flight, the stale action is rejected and current settings are shown. Repeat the action explicitly; newly saved rules are not silently overwritten.
+
+Whole app panels and interactive header rows can be picked as blocks: for example, hiding a PagerDuty app entry retains neighboring apps, and hiding the Key details header keeps Description below it. The picker uses unique identities or bounded, revalidated paths under stable ancestors rather than long paths from the document root.
 
 Rules are scoped to the approved base URL and page type, not one issue number. They reapply after reload, SPA navigation and new DOM mounts. The extension uses `display: none` rather than physically detaching React nodes.
 
@@ -37,7 +44,7 @@ These are **the real unpacked extension on a synthetic Jira-like test page**, no
 ### Visual picker
 ![Editor on a synthetic page](docs/images/editor.png)
 
-### After hiding selected fields and Automation
+### After hiding PagerDuty and the Key details header
 ![Compact synthetic page](docs/images/compact.png)
 
 ## Permissions and privacy
@@ -71,7 +78,7 @@ npm run test:e2e
 npm run package
 ```
 
-For an already installed Chromium, set `CHROMIUM_PATH=/absolute/path/to/chrome` on the browser-test commands. Some unsupported Linux releases need a supported Playwright platform/container. The ZIP is written to `dist/jira-trim-0.1.0.zip`; packaging uses Python 3's standard library. Runtime source is loaded directly from `extension/`.
+For an already installed Chromium, set `CHROMIUM_PATH=/absolute/path/to/chrome` on the browser-test commands. Some unsupported Linux releases need a supported Playwright platform/container. The ZIP is written to `dist/jira-trim-0.2.0.zip`; packaging uses Python 3's standard library. Runtime source is loaded directly from `extension/`.
 
 Tests cover URL boundaries/schema/auth checks, picking and safe containers, heading preservation, duplicate labels, undo/cancel/save failures, onboarding and rule management, the real service worker/content-script boundary, save readback/reload, remounts, SPA transitions and restoration. See [docs/PRD.md](docs/PRD.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
 

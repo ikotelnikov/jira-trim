@@ -10,7 +10,7 @@
   let lastUrl=location.href, hidden=new Set();
   async function message(payload) {
     const result=await chrome.runtime.sendMessage(payload);
-    if(!result?.ok) throw new Error(result?.error || 'Расширение недоступно. Перезагрузите страницу.');
+    if(!result?.ok) throw new Error(result?.error || 'Extension unavailable. Reload the page.');
     return result;
   }
   function restore() {
@@ -32,14 +32,23 @@
     for(const node of next) if(!node.hasAttribute(MARK)) node.setAttribute(MARK,'');
     hidden=next;
   }
+  function scheduleApply() {
+    if(!site)return;
+    clearTimeout(timer);
+    timer=setTimeout(()=>{if(location.href!==lastUrl) urlChanged();else {apply();editor?.ensureMounted();}},60);
+  }
+  // Value properties do not produce attribute mutations. These events also
+  // keep an active blank editor visible until focus leaves the field.
+  for(const name of ['input','change','focusin','focusout'])document.addEventListener(name,event=>{
+    if(DOM.field(event.target))scheduleApply();
+  },true);
   function observe() {
     if(observer) return;
     observer=new MutationObserver(records=>{
-      if(!records.some(record=>record.type==='attributes' || Array.from(record.addedNodes).some(node=>node!==style && node.id!=='jira-trim-root') || Array.from(record.removedNodes).some(node=>node===style||node.id==='jira-trim-root'||node.nodeType===1))) return;
-      clearTimeout(timer);
-      timer=setTimeout(()=>{if(location.href!==lastUrl) urlChanged();else {apply();editor?.ensureMounted();}},60);
+      if(!records.some(record=>record.type==='attributes' || record.type==='characterData' || Array.from(record.addedNodes).some(node=>node!==style && node.id!=='jira-trim-root') || Array.from(record.removedNodes).some(node=>node===style||node.id==='jira-trim-root'||node.nodeType===1||node.nodeType===3))) return;
+      scheduleApply();
     });
-    observer.observe(document,{subtree:true,childList:true,attributes:true,attributeFilter:['data-testid','id']});
+    observer.observe(document,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['data-testid','id','value','checked','selected','contenteditable','role']});
   }
   function closeEditor() {if(editor) {editor.destroy();editor=null;}}
   async function refresh() {
@@ -58,7 +67,7 @@
   function urlChanged() {
     if(location.href===lastUrl) return;
     lastUrl=location.href;closeEditor();restore();
-    refresh();
+    return refresh();
   }
   // URL-only polling is cheap and catches pushState in the page's isolated JS world.
   setInterval(urlChanged,400);
@@ -68,8 +77,14 @@
     if(!trusted) return false;
     if(payload.type==='JIRA_TRIM_REFRESH') {refresh().then(()=>respond({ok:true}));return true;}
     if(payload.type==='JIRA_TRIM_EDIT') {
-      refresh().then(()=>{
-        if(!site) return respond({ok:false,error:'Сначала разрешите этот сайт в настройках.'});
+      const requestedUrl=location.href;
+      // Reconcile pending navigation before a new session owns the current URL.
+      (urlChanged() || refresh()).then(()=>{
+        if(location.href!==requestedUrl || location.href!==lastUrl) {
+          urlChanged();
+          return respond({ok:false,error:'Page changed. Reopen the editor on the current page.'});
+        }
+        if(!site) return respond({ok:false,error:'Approve this site in Settings first.'});
         if(editor) {closeEditor();apply();}
         else if(window.JiraTrimEditor) {
           const editingUrl=location.href,expectedSite=JSON.parse(JSON.stringify(site));

@@ -1,6 +1,6 @@
 {
   "name": "jira-trim",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Local-only open-source Chrome extension for a compact Jira interface",
   "license": "MIT",
