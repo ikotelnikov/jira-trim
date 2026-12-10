@@ -1,0 +1,17 @@
+{
+  "name": "jira-trim",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local-only open-source Chrome extension for a compact Jira interface",
+  "license": "MIT",
+  "scripts": {
+    "test": "node --test tests/unit/*.test.cjs",
+    "test:e2e": "playwright test",
+    "test:browser": "node --test tests/unit/*.browser.cjs",
+    "check": "node scripts/check.cjs",
+    "package": "node scripts/package.cjs"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.58.2"
+  }
+}
