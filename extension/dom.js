@@ -274,7 +274,13 @@
     }
     return ignored;
   }
+  let diagnosticClassification=null;
   function fieldIsEmpty(anchor) {
+    const result=fieldIsEmptyValue(anchor);
+    if(diagnosticClassification)diagnosticClassification(anchor,result);
+    return result;
+  }
+  function fieldIsEmptyValue(anchor) {
     if(!isField(anchor))return false;
     const nonblank=value=>String(value).replace(/[\s\u200b-\u200d\u2060\ufeff]/g,'').length>0;
     const nativeValue=node=>!node.matches('input[type="hidden"]') && (node.matches('select[multiple]') ? Array.from(node.selectedOptions).some(option=>nonblank(option.value)) : nonblank(node.value));
@@ -366,5 +372,5 @@
     while(node?.parentElement&&node.parentElement!==candidate.element)node=node.parentElement;
     return node&&safe(node)?{anchor:candidate.anchor,element:node}:null;
   }
-  root.JiraTrimDOM={emptyFieldTargets,safe,field,isField,fieldIsEmpty,supportsEmpty,wrapper,candidateFrom,locatorFor,labelFor,makeRule,resolveRule,candidates,wider,narrower};
+  root.JiraTrimDOM={diagnosticGeneration:'diag-dom-1',setDiagnosticClassification:listener=>{diagnosticClassification=typeof listener==='function'?listener:null;},emptyFieldTargets,safe,field,isField,fieldIsEmpty,supportsEmpty,wrapper,candidateFrom,locatorFor,labelFor,makeRule,resolveRule,candidates,wider,narrower};
 })(window);

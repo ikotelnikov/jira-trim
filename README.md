@@ -14,6 +14,18 @@ Version 0.3 upgrades configuration to v2 once. Existing sites, permissions, rule
 
 No npm install or build is needed to use the extension. It is not published to the Chrome Web Store.
 
+## Diagnostic-only build (0.3.2)
+
+**This build does not fix Compact.** Its classifier and scheduling behavior remain unchanged so the live failure can be recorded. Recording is off by default, local and in memory only; there are no new permissions, storage writes or telemetry.
+
+1. After updating in place, reload the extension **and** Jira tab.
+2. Open the extension's **Options/Settings directly** from Chrome's extension management or its icon's context menu. Do not open the normal popup during recording: that popup can force an apply and mask the scheduling defect.
+3. Keep this Settings tab open. In **Diagnostics**, refresh the tab list, select an approved Jira tab, and start recording.
+4. Return to Jira and reproduce the jumping/missing hiding for up to 30 seconds. Return to the **same Settings tab**, click **Stop**, then **Download JSON**.
+5. Review and share `jira-trim-diagnostics.json`. Closing/reloading Settings loses the in-memory capture handle.
+
+The report contains censored timing, state and anonymous field metadata—not labels, values, field IDs, issue URLs, account data, raw DOM or saved rules. Limits and truncation are explicit; short transitions can fall between 250 ms samples. See [the diagnostic contract](docs/passive-diagnostics.md).
+
 ## Three modes
 
 - **1 · Compact:** this mode's manual rules **plus automatic hiding of recognized empty Jira fields**.
@@ -81,6 +93,6 @@ npm run test:native
 npm run package
 ```
 
-Browser commands accept `CHROMIUM_PATH=/absolute/path/to/chrome`. Native testing requires Linux, Python 3, Xvfb and libXtst; run it through `npm run test:native` to get an isolated display. CI pins a Playwright-supported Ubuntu runner and installs those test-only OS dependencies. ZIP packaging uses Python 3's standard library and writes `dist/jira-trim-0.3.1.zip`.
+Browser commands accept `CHROMIUM_PATH=/absolute/path/to/chrome`. Native testing requires Linux, Python 3, Xvfb and libXtst; run it through `npm run test:native` to get an isolated display. CI pins a Playwright-supported Ubuntu runner and installs those test-only OS dependencies. ZIP packaging uses Python 3's standard library and writes `dist/jira-trim-0.3.2.zip`.
 
 See [architecture](docs/architecture.md), [mode protocol](docs/mode-protocol.md), [approved requirements](docs/modes-and-jira-contracts.md) and [contribution guidance](CONTRIBUTING.md). Jira Trim is independent and is not affiliated with or endorsed by Atlassian.
