@@ -122,6 +122,261 @@ function richMarkup(value='<div><span>None</span></div>',nested=false) {
   const form=`<form role="presentation"><div><div><button type="button" aria-label="Synthetic analysis, edit"></button>${nested?view:''}</div></div></form>`;
   return `<main><div><div role="button" aria-expanded="false" data-testid="${richBase}.unpinned-field"><div><label data-testid="${richBase}.label">Synthetic analysis</label><div data-testid="${richBase}.tag-group"><div><div data-component-selector="jira.issue-view.common.inline-edit.compact-wrapper-control"><div>${form}${nested?'':view}</div></div></div></div></div></div></div><p>Retained neighbor</p></main>`;
 }
+// Sanitized empty-state contracts only. Populated mutations below are synthetic
+// safety controls, not captured Jira populated markup.
+const addRichBase='work-item-field.rich-text.customfield_40001';
+const addDateBase='work-item-field.date.duedate';
+const addNumberBase='work-item-field.number.customfield_40003';
+function numberMarkup() {
+  const base=addNumberBase,id=base+'.admin-pinned-field';
+  return `<main><div><div><div role="button" tabindex="0" aria-expanded="false" data-testid="${id}" data-drop-target-for-element="true"><div><div><label data-testid="${base}.label"><span aria-hidden="true"><svg role="presentation"><path d="M0 0h8v8z"></path></svg></span><div><div>Synthetic estimate</div></div></label><div data-testid="${base}.value-container"><div data-testid="${base}.tag-group"><div data-testid="fields.field-number.work-item-number-container"><div data-testid="issue-field-inline-edit-read-view-container.ui.container" role="presentation" data-vc="issue-field-inline-edit-read-view-container" data-vc-nvs="true"><button type="button" aria-label="Edit Synthetic estimate" aria-hidden="false"></button><span data-testid="issue-field-number-readview-full.ui.number.span"><span>Add number</span></span></div></div></div></div></div><div data-interactive="true" data-testid="${base}.trailing-actions"><div><button aria-live="polite" type="button" data-testid="${id}.pinned-reorder-drag-handle"><span><span aria-hidden="true"><svg role="presentation"><path d="M0 0h8v8z"></path></svg></span><span>Drag to reorder</span></span></button></div></div></div></div></div></div><p>Retained neighbor</p></main>`;
+}
+function addMarkup(kind) {
+  if(kind==='number')return numberMarkup();
+  const rich=kind==='rich',base=rich?addRichBase:addDateBase,label=rich?'Synthetic deliverables:':'Due date';
+  const value=rich?
+    `<div aria-hidden="true"></div><div><div role="presentation" data-testid="issue.views.field.rich-text.customfield_40001"><div><div data-component-selector="jira.issue-view.common.inline-edit.compact-wrapper-control"><div><form role="presentation"><div><div><button type="button" aria-label="Add ${label}, edit"></button><div role="presentation" data-read-view-fit-container-width="true"><div data-component-selector="jira-issue-view-rich-text-inline-edit-view-container"><span>Add text</span></div></div></div></div></form></div></div></div></div></div>`:
+    '<div data-testid="issue-field-inline-edit-read-view-container.ui.container" role="presentation" data-vc="issue-field-inline-edit-read-view-container" data-vc-nvs="true"><button type="button" aria-label="Edit Due date" aria-hidden="false"></button><span>Add due date</span></div>';
+  return `<main><div><div><div role="button" tabindex="0" aria-expanded="false" data-testid="${base}.unpinned-field"><div><div><label data-testid="${base}.label"><span aria-hidden="true"><svg role="presentation"><path d="M0 0h8v8z"></path></svg></span><div><div>${label}</div></div></label><div data-testid="${base}.value-container"><div data-testid="${base}.tag-group">${value}</div></div></div></div></div></div></div><p>Retained neighbor</p></main>`;
+}
+const addFieldSelector='[data-testid$=".unpinned-field"],[data-testid$=".admin-pinned-field"],[data-testid$=".pinned-field"]';
+async function addClassification(page) {
+  return page.evaluate(selector=>{
+    const D=JiraTrimDOM,anchor=document.querySelector(selector);
+    const rule={id:'a'.repeat(32),enabled:true,label:'Synthetic field',mode:'block',condition:'empty',ancestors:0,locator:{kind:'testid',value:anchor.dataset.testid}};
+    return {empty:D.fieldIsEmpty(anchor),automatic:D.emptyFieldTargets().includes(D.wrapper(anchor)),conditional:D.resolveRule(rule).includes(anchor)};
+  },addFieldSelector);
+}
+test('Add rich diagnostic isolates the legacy wrapper, edit-label and placeholder guards',async()=>{
+  const page=await fixture();
+  try {
+    const cases=[
+      ['legacy positive',richMarkup(undefined,true),true],
+      ['wrapper only',addMarkup('rich').replace('Add Synthetic deliverables:, edit','Synthetic deliverables:, edit').replace('>Add text<','>None<'),false],
+      ['Add edit label only',richMarkup(undefined,true).replace('Synthetic analysis, edit','Add Synthetic analysis, edit'),false],
+      ['Add text only',richMarkup(undefined,true).replace('>None<','>Add text<'),false]
+    ];
+    for(const [name,html,expected] of cases){await page.setContent(html);assert.equal((await addClassification(page)).empty,expected,name);}
+  }finally{await page.close();}
+});
+test('Add rich exact supplied empty contract is empty for automatic and conditional discovery',async()=>{
+  const page=await fixture();
+  try {await page.setContent(addMarkup('rich'));assert.deepEqual(await addClassification(page),{empty:true,automatic:true,conditional:true});}
+  finally{await page.close();}
+});
+test('Add date diagnostic isolates its plain placeholder text from native edit chrome',async()=>{
+  const page=await fixture();
+  try {await page.setContent(addMarkup('date').replace('>Add due date<','><'));assert.deepEqual(await addClassification(page),{empty:true,automatic:true,conditional:true});}
+  finally{await page.close();}
+});
+test('Add date exact supplied empty contract is empty for automatic and conditional discovery',async()=>{
+  const page=await fixture();
+  try {await page.setContent(addMarkup('date'));assert.deepEqual(await addClassification(page),{empty:true,automatic:true,conditional:true});}
+  finally{await page.close();}
+});
+test('Add number diagnostic isolates placeholder and drag text as independent signals',async()=>{
+  const page=await fixture();
+  try {
+    for(const [name,html,expected] of [
+      ['placeholder alone',numberMarkup().replace('>Drag to reorder<','><'),false],
+      ['drag text alone',numberMarkup().replace('>Add number<','><'),false],
+      ['both blank',numberMarkup().replace('>Drag to reorder<','><').replace('>Add number<','><'),true]
+    ]){await page.setContent(html);assert.equal((await addClassification(page)).empty,expected,name);}
+  }finally{await page.close();}
+});
+test('Add number exact supplied empty contract is empty for automatic and conditional discovery',async()=>{
+  const page=await fixture();
+  try {await page.setContent(numberMarkup());assert.deepEqual(await addClassification(page),{empty:true,automatic:true,conditional:true});}
+  finally{await page.close();}
+});
+const addContracts=[
+  {kind:'rich',base:addRichBase,placeholder:'Add text',valueSelector:'[data-component-selector="jira-issue-view-rich-text-inline-edit-view-container"] > span'},
+  {kind:'date',base:addDateBase,placeholder:'Add due date',valueSelector:'[data-testid="issue-field-inline-edit-read-view-container.ui.container"] > span'},
+  {kind:'number',base:addNumberBase,placeholder:'Add number',valueSelector:'[data-testid="issue-field-number-readview-full.ui.number.span"] > span'}
+];
+for(const contract of addContracts)test('Add '+contract.kind+' unit fixture preserves the independent complete native-label contract',async()=>{
+  const page=await fixture();
+  try {
+    const independent=fs.readFileSync(path.join(__dirname,'../e2e/add-placeholders.html'),'utf8');
+    const shapes=await page.evaluate(({independent,unit,base})=>{
+      function shape(node){
+        if(node.nodeType===3)return node.textContent.trim()||null;
+        if(node.nodeType!==1)return null;
+        // Only synthetic CSS and SVG paint differ. Keep every element tag,
+        // ordered wrapper, text leaf, stable marker and semantic attribute.
+        const attrs=Array.from(node.attributes).filter(attr=>!['class','style'].includes(attr.name) && !(node.tagName.toLowerCase()==='path'&&attr.name==='d')).map(attr=>[attr.name,attr.value]).sort(([a],[b])=>a.localeCompare(b));
+        return [node.tagName,attrs,Array.from(node.childNodes,shape).filter(node=>node!==null)];
+      }
+      function contract(html){
+        const doc=new DOMParser().parseFromString(html,'text/html');
+        const anchor=doc.querySelector('[data-testid="'+base+(base.includes('.number.')?'.admin-pinned-field':'.unpinned-field')+'"]');
+        const label=anchor.querySelector('[data-testid="'+base+'.label"]');
+        return {labelTag:label.tagName,labelChildren:Array.from(label.children,node=>node.tagName),outerTags:[anchor.parentElement.tagName,anchor.parentElement.parentElement.tagName],tree:shape(anchor.parentElement.parentElement)};
+      }
+      return {independent:contract(independent),unit:contract(unit)};
+    },{independent,unit:addMarkup(contract.kind),base:contract.base});
+    assert.equal(shapes.independent.labelTag,'LABEL');
+    assert.deepEqual(shapes.independent.labelChildren,['SPAN','DIV']);
+    assert.deepEqual(shapes.independent.outerTags,['DIV','DIV']);
+    assert.deepEqual(shapes.unit,shapes.independent,contract.kind+' must retain every supplied wrapper and native label tag');
+  }finally{await page.close();}
+});
+for(const contract of addContracts)test('Add '+contract.kind+' closed contract preserves malformed proof, values and unexpected chrome',async()=>{
+  const page=await fixture();
+  try {
+    const results=await page.evaluate(({html,contract})=>{
+      const D=JiraTrimDOM,out=[],selector='[data-testid="'+contract.base+(contract.kind==='number'?'.admin-pinned-field':'.unpinned-field')+'"]';
+      function run(name,mutate){
+        document.body.innerHTML=html;
+        const a=document.querySelector(selector),tags=a.querySelector('[data-testid$=".tag-group"]'),value=a.querySelector(contract.valueSelector);
+        mutate(a,tags,value);
+        const rule={id:'a'.repeat(32),enabled:true,label:'Synthetic field',mode:'block',condition:'empty',ancestors:0,locator:{kind:'testid',value:contract.base+(contract.kind==='number'?'.admin-pinned-field':'.unpinned-field')}};
+        out.push({name,empty:D.fieldIsEmpty(a),automatic:D.emptyFieldTargets().includes(D.wrapper(a)),conditional:D.resolveRule(rule).includes(a)});
+      }
+      document.body.innerHTML=html;
+      const original=document.querySelector(selector);
+      // Remove and mismatch each required stable proof marker independently.
+      const proofNames=['data-testid','role','aria-expanded','aria-label','aria-hidden','type','aria-live','data-component-selector','data-read-view-fit-container-width'];
+      const nodes=[original,...original.querySelectorAll('*')].filter(node=>node.tagName.toLowerCase()!=='path');
+      for(const [index,node] of nodes.entries())for(const attr of proofNames.filter(attr=>node.hasAttribute(attr))){
+        // Root identity loss must fail field candidacy as well as rule resolution.
+        for(const missing of [true,false])run((missing?'missing ':'mismatch ')+index+' '+attr,a=>{
+          const target=[a,...a.querySelectorAll('*')].filter(node=>node.tagName.toLowerCase()!=='path')[index];
+          if(missing)target.removeAttribute(attr);else target.setAttribute(attr,attr==='data-testid'?'synthetic.unknown':attr==='role'?'future-widget':'unexpected');
+        });
+      }
+      for(const text of ['0','-3','false','None','Add text','Add due date','Add number'])run('typed '+text,(_a,_tags,value)=>{value.dataset.testid='issue-internal-fields.text-area.text-content-area';value.firstChild.data=text;});
+      for(const text of ['0','-3','false','None','A saved value'])run('plain value '+text,(_a,_tags,value)=>value.firstChild.data=text);
+      for(const html of ['<input value="0">','<textarea>false</textarea>','<select><option value="saved" selected>Saved</option></select>','<img alt="Synthetic media">','<div role="future-widget"></div>','<div role="spinbutton" aria-valuenow="0"></div>','<span aria-valuetext="false"></span>','<span aria-selected="true"></span>','<div contenteditable="true"></div>','<synthetic-widget></synthetic-widget>']){
+        run('value '+html,(_a,tags)=>tags.insertAdjacentHTML('beforeend',html));
+        run('label '+html,a=>a.querySelector('[data-testid$=".label"]').insertAdjacentHTML('beforeend',html));
+      }
+      run('expanded editor',a=>a.setAttribute('aria-expanded','true'));
+      run('extra empty sibling',a=>a.firstElementChild.append(document.createElement('div')));
+      run('extra content sibling',a=>a.firstElementChild.insertAdjacentHTML('beforeend','<div>Retained content</div>'));
+      run('extra empty wrapper',(_a,tags,value)=>{const parent=value.parentElement,div=document.createElement('div');value.replaceWith(div);div.append(value);});
+      run('removed value wrapper',a=>{const value=a.querySelector('[data-testid$=".value-container"]');value.replaceWith(...value.childNodes);});
+      run('duplicate field identity',a=>a.parentElement.after(a.parentElement.cloneNode(true)));
+      run('duplicate canonical label',a=>a.after(a.querySelector('[data-testid$=".label"]').cloneNode(true)));
+      for(const tag of ['div','span','section'])run('non-native label replacement '+tag,a=>{
+        const label=a.querySelector('[data-testid$=".label"]'),replacement=document.createElement(tag);
+        for(const attr of label.attributes)replacement.setAttribute(attr.name,attr.value);
+        replacement.append(...label.childNodes);label.replaceWith(replacement);
+      });
+      run('duplicate canonical tags',a=>a.after(a.querySelector('[data-testid$=".tag-group"]').cloneNode(true)));
+      run('extra id on anonymous wrapper',a=>a.firstElementChild.id='synthetic-replacement');
+      run('icon descendant ARIA content',a=>a.querySelector('svg path').setAttribute('aria-label','Saved icon content'));
+      for(const value of ['0','false'])run('native button value '+value,a=>a.querySelector('button').value=value);
+      if(contract.kind==='number')run('native drag button value',a=>a.querySelector('[data-testid$="pinned-reorder-drag-handle"]').value='0');
+      for(const selector of ['[data-testid$=".label"] > span',...(contract.kind==='rich'?['[data-testid$=".tag-group"] > div:first-child']:[]),...(contract.kind==='number'?['[data-testid$=".trailing-actions"]','[data-testid$="pinned-reorder-drag-handle"]']:[])]){
+        for(const html of ['Retained decoration','<span aria-label="Saved decoration"></span>','<span aria-valuenow="0"></span>','<input value="false">','<div role="future-widget"></div>','<img alt="Synthetic media">'])run('decorated '+selector+' '+html,a=>a.querySelector(selector).insertAdjacentHTML('beforeend',html));
+      }
+      if(contract.kind==='number'){
+        run('unexpected drag text',a=>a.querySelector('[data-testid$="pinned-reorder-drag-handle"] > span > span:last-child').firstChild.data='A saved action');
+        run('trailing action outside row',a=>a.append(a.querySelector('[data-testid$=".trailing-actions"]')));
+      }
+      return out;
+    },{html:addMarkup(contract.kind),contract});
+    for(const result of results)assert.deepEqual(result,{name:result.name,empty:false,automatic:false,conditional:false},result.name);
+    // Blank active native controls remain visible, including inside the label.
+    await page.setContent(addMarkup(contract.kind));
+    await page.evaluate(base=>{const input=document.createElement('input');document.querySelector('[data-testid="'+base+'.label"]').append(input);input.focus();},contract.base);
+    assert.deepEqual(await addClassification(page),{empty:false,automatic:false,conditional:false});
+  }finally{await page.close();}
+});
+for(const contract of addContracts)for(const automatic of [true,false])test('Add '+contract.kind+' text-only fill clear and remount in '+(automatic?'automatic Compact':'conditional Custom'),async()=>{
+  const page=await fixture();
+  try {
+    await page.setContent(addMarkup(contract.kind));
+    const id=contract.base+(contract.kind==='number'?'.admin-pinned-field':'.unpinned-field');
+    const rule=await page.evaluate(id=>{const anchor=document.querySelector('[data-testid="'+id+'"]');return JiraTrimDOM.makeRule({anchor,element:anchor},'block','empty');},id);
+    await contentFixture(page,automatic?[]:[rule]);
+    if(automatic)assert.equal((await page.evaluate(()=>testSend('JIRA_TRIM_SET_MODE','compact'))).ok,true);
+    async function settled(hidden){
+      await page.waitForFunction(({id,hidden})=>{const a=document.querySelector('[data-testid="'+id+'"]');return a.hasAttribute('data-jira-trim-hidden')===hidden && (a.getClientRects().length===0)===hidden;},{id,hidden},{timeout:5000});
+      assert.equal(await page.getByTestId(id).isVisible(),!hidden);
+      assert.equal(await page.locator('main > p').isVisible(),true);
+    }
+    await settled(true);
+    for(const text of ['A saved value','0','-3','false','None']){
+      await page.evaluate(({selector,text})=>document.querySelector(selector).firstChild.data=text,{selector:contract.valueSelector,text});await settled(false);
+      await page.evaluate(({selector,text})=>document.querySelector(selector).firstChild.data=text,{selector:contract.valueSelector,text:contract.placeholder});await settled(true);
+    }
+    await page.evaluate(id=>{const a=document.querySelector('[data-testid="'+id+'"]'),copy=a.cloneNode(true);copy.removeAttribute('data-jira-trim-hidden');a.replaceWith(copy);},id);await settled(true);
+    await page.evaluate(({selector})=>document.querySelector(selector).firstChild.data='Remounted saved value',{selector:contract.valueSelector});await settled(false);
+    await page.evaluate(({selector,text})=>document.querySelector(selector).firstChild.data=text,{selector:contract.valueSelector,text:contract.placeholder});await settled(true);
+    // All fill/clear operations above use only Text.data, without state requests,
+    // forced refreshes, input/change events, or visibility-based value checks.
+    assert.equal(await page.evaluate(()=>testSite.profiles.compact.rules.length),0);
+    assert.equal(await page.evaluate(()=>testSite.profiles.custom.rules.length),automatic?0:1);
+  }finally{await page.close();}
+});
+for(const contract of addContracts)for(const automatic of [true,false])for(const attribute of ['aria-hidden','type',...(contract.kind==='number'?['aria-live']:[])])test('Add '+contract.kind+' required '+attribute+' attribute-only invalidation and restoration in '+(automatic?'automatic Compact':'conditional Custom'),async()=>{
+  const page=await fixture();
+  try {
+    await page.setContent(addMarkup(contract.kind));
+    const id=contract.base+(contract.kind==='number'?'.admin-pinned-field':'.unpinned-field');
+    const rule=await page.evaluate(id=>{const anchor=document.querySelector('[data-testid="'+id+'"]');return JiraTrimDOM.makeRule({anchor,element:anchor},'block','empty');},id);
+    await contentFixture(page,automatic?[]:[rule]);
+    if(automatic)assert.equal((await page.evaluate(()=>testSend('JIRA_TRIM_SET_MODE','compact'))).ok,true);
+    const selector=attribute==='aria-hidden'?'[data-testid="'+contract.base+'.label"] > span':attribute==='type'?'[data-testid="'+id+'"] button':'[data-testid$="pinned-reorder-drag-handle"]';
+    const original=await page.locator(selector).first().getAttribute(attribute);
+    async function settled(hidden){
+      await page.waitForFunction(({id,hidden})=>{const a=document.querySelector('[data-testid="'+id+'"]');return a.hasAttribute('data-jira-trim-hidden')===hidden && (a.getClientRects().length===0)===hidden;},{id,hidden},{timeout:2000});
+      assert.equal(await page.getByTestId(id).isVisible(),!hidden);
+    }
+    async function attributeOnly(value){await page.evaluate(({selector,attribute,value})=>{const node=document.querySelector(selector);if(value===null)node.removeAttribute(attribute);else node.setAttribute(attribute,value);},{selector,attribute,value});}
+    await settled(true);
+    await attributeOnly(attribute==='aria-hidden'?'false':attribute==='type'?'submit':'off');await settled(false);
+    await attributeOnly(original);await settled(true);
+    await attributeOnly(null);await settled(false);
+    await attributeOnly(original);await settled(true);
+    assert.equal(await page.locator('main > p').isVisible(),true);
+    // No context/state request, forced refresh or input/change event after boot.
+  }finally{await page.close();}
+});
+for(const contract of addContracts)for(const automatic of [true,false])test('Add '+contract.kind+' existing proof attributes recompute without refresh in '+(automatic?'automatic Compact':'conditional Custom'),async()=>{
+  const page=await fixture();
+  try {
+    await page.setContent(addMarkup(contract.kind));
+    const rule=await page.evaluate(base=>{
+      window.proofAnchor=document.querySelector('[data-testid="'+base+(base.includes('.number.')?'.admin-pinned-field':'.unpinned-field')+'"]');
+      window.proofNodes=[proofAnchor,...proofAnchor.querySelectorAll('*')];
+      return JiraTrimDOM.makeRule({anchor:proofAnchor,element:proofAnchor},'block','empty');
+    },contract.base);
+    await contentFixture(page,automatic?[]:[rule]);
+    if(automatic)assert.equal((await page.evaluate(()=>testSend('JIRA_TRIM_SET_MODE','compact'))).ok,true);
+    const proofs=await page.evaluate(()=>proofNodes.flatMap((node,index)=>['data-testid','role','aria-expanded','aria-label','data-component-selector','data-read-view-fit-container-width'].filter(attribute=>node.hasAttribute(attribute)).map(attribute=>({index,attribute,original:node.getAttribute(attribute)}))));
+    async function settled(hidden){await page.waitForFunction(hidden=>proofAnchor.hasAttribute('data-jira-trim-hidden')===hidden && (proofAnchor.getClientRects().length===0)===hidden,hidden,{timeout:2000});}
+    async function attributeOnly(index,attribute,value){await page.evaluate(({index,attribute,value})=>{const node=proofNodes[index];if(value===null)node.removeAttribute(attribute);else node.setAttribute(attribute,value);},{index,attribute,value});}
+    await settled(true);
+    for(const {index,attribute,original} of proofs){
+      await attributeOnly(index,attribute,attribute==='role'?'future-widget':'synthetic.unknown');await settled(false);
+      await attributeOnly(index,attribute,original);await settled(true);
+      await attributeOnly(index,attribute,null);await settled(false);
+      await attributeOnly(index,attribute,original);await settled(true);
+    }
+    await attributeOnly(1,'id','synthetic-unexpected-wrapper');await settled(false);
+    await attributeOnly(1,'id',null);await settled(true);
+    await page.evaluate(()=>proofNodes.find(node=>node.tagName.toLowerCase()==='path').setAttribute('aria-label','Saved icon content'));await settled(false);
+    await page.evaluate(()=>proofNodes.find(node=>node.tagName.toLowerCase()==='path').removeAttribute('aria-label'));await settled(true);
+    const buttons=await page.evaluate(()=>proofNodes.flatMap((node,index)=>node.tagName==='BUTTON'?[index]:[]));
+    for(const index of buttons)for(const value of ['0','false']){
+      await page.evaluate(({index,value})=>proofNodes[index].value=value,{index,value});await settled(false);
+      await attributeOnly(index,'value',null);await settled(true);
+    }
+    assert.equal(await page.locator('main > p').isVisible(),true);
+  }finally{await page.close();}
+});
+test('Add contracts coexist with repeated local read-view IDs and do not depend on incidental metadata',async()=>{
+  const page=await fixture();
+  try {
+    await page.setContent('<main>'+addContracts.map(({kind})=>addMarkup(kind).replace(/^<main>|<\/main>$/g,'')).join('')+'</main>');
+    assert.equal(await page.evaluate(()=>JiraTrimDOM.emptyFieldTargets().length),3);
+    await page.evaluate(()=>document.querySelectorAll('*').forEach(node=>['data-vc','data-vc-nvs','tabindex','data-drop-target-for-element','data-interactive'].forEach(attribute=>node.removeAttribute(attribute))));
+    assert.equal(await page.evaluate(()=>JiraTrimDOM.emptyFieldTargets().length),3);
+  }finally{await page.close();}
+});
 const ariaLifecycles=[
   {attribute:'aria-valuenow',empty:'',values:['0','false']},
   {attribute:'aria-valuetext',empty:'',values:['Saved','0','false']},

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Jira Trim",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Hide Jira clutter only in your browser. Local rules, explicit site approval, no telemetry.",
   "permissions": ["storage", "scripting", "activeTab"],
   "optional_host_permissions": ["http://*/*", "https://*/*"],

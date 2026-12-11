@@ -230,3 +230,69 @@ test('automatic Compact reacts to ARIA-only fills and clears without a refresh o
   await expect(page.getByTestId('work-item-field.number.live_'+id+'.unpinned-field')).toBeHidden();
  }
 }));
+
+
+const placeholderFields=[
+ ['work-item-field.rich-text.customfield_40001.unpinned-field','work-item-field.rich-text.customfield_40001.label','.rich-value','Add text'],
+ ['work-item-field.date.duedate.unpinned-field','work-item-field.date.duedate.label','.date-value','Add due date'],
+ ['work-item-field.number.customfield_40003.admin-pinned-field','work-item-field.number.customfield_40003.label','.number-value','Add number'],
+];
+async function loadPlaceholders(page){
+ const html=await fs.readFile(path.join(__dirname,'add-placeholders.html'),'utf8');
+ await page.route(base+'/browse/PLACEHOLDER-1',route=>route.fulfill({contentType:'text/html',body:html}));
+ await page.goto(base+'/browse/PLACEHOLDER-1');
+ await expect(page.getByText('SYNTHETIC DEMO — not authenticated workplace Jira')).toBeVisible();
+}
+async function cyclePlaceholderValues(page){
+ for(const [id,,selector,placeholder] of placeholderFields){
+  const field=page.getByTestId(id),value=field.locator(selector);
+  for(const text of ['Saved synthetic value','0','false']){
+   // Character-data-only changes: no refresh, state query or input event.
+   await value.evaluate((el,text)=>el.querySelector('span')?el.querySelector('span').firstChild.data=text:el.firstChild.data=text,text);
+   await expect(field).toBeVisible();
+   await value.evaluate((el,text)=>el.querySelector('span')?el.querySelector('span').firstChild.data=text:el.firstChild.data=text,placeholder);
+   await expect(field).toBeHidden();
+  }
+  if(selector==='.rich-value'){
+   await value.evaluate(el=>el.innerHTML='<div data-testid="issue-internal-fields.text-area.text-content-area">Add text</div>');
+   await expect(field).toBeVisible();
+   await value.evaluate(el=>el.innerHTML='<span>Add text</span>');await expect(field).toBeHidden();
+  }
+ }
+ await expect(page.locator('#retained-neighbor')).toBeVisible();
+}
+test('Add-placeholder contracts automatically compact rich text, date and pinned number with live values',async({},testInfo)=>withModes(async({page,send,config})=>{
+ await loadPlaceholders(page);
+ for(const [id]of placeholderFields)await expect(page.getByTestId(id)).toBeHidden();
+ expect((await config()).sites[0].profiles).toEqual({compact:{rules:[]},custom:{rules:[]}});
+ await send('JIRA_TRIM_SET_MODE',{mode:'showAll'});
+ for(const [id]of placeholderFields)await expect(page.getByTestId(id)).toBeVisible();
+ const before=(await page.locator('#retained-neighbor').boundingBox()).y;
+ await page.screenshot({path:testInfo.outputPath('add-placeholders-show-all.png'),fullPage:true});
+ await send('JIRA_TRIM_SET_MODE',{mode:'compact'});
+ for(const [id]of placeholderFields)await expect(page.getByTestId(id)).toBeHidden();
+ expect((await page.locator('#retained-neighbor').boundingBox()).y).toBeLessThan(before-150);
+ await page.screenshot({path:testInfo.outputPath('add-placeholders-compact.png'),fullPage:true});
+ await cyclePlaceholderValues(page);
+ // A remount with the same stable identity is still automatically discovered.
+ await page.getByTestId(placeholderFields[2][0]).evaluate(el=>el.replaceWith(el.cloneNode(true)));
+ await expect(page.getByTestId(placeholderFields[2][0])).toBeHidden();
+}));
+test('Add-placeholder contracts support saved conditional Custom rules and restore through Show all',async()=>withModes(async({page,send,config,save})=>{
+ await loadPlaceholders(page);await send('JIRA_TRIM_SET_MODE',{mode:'custom'});await send('JIRA_TRIM_EDIT');
+ for(const [id,label]of placeholderFields){
+  await expect(page.getByTestId(id)).toBeVisible();await page.getByTestId(label).click();
+  await page.getByTestId('trim-only-empty').check();await page.getByTestId('trim-hide-block').click();
+  await expect(page.getByTestId(id)).toBeHidden();
+ }
+ await save();const profiles=(await config()).sites[0].profiles;
+ expect(profiles.compact.rules).toEqual([]);expect(profiles.custom.rules).toHaveLength(3);
+ expect(profiles.custom.rules.every(rule=>rule.condition==='empty')).toBe(true);
+ await cyclePlaceholderValues(page);
+ await page.reload();
+ await send('JIRA_TRIM_SET_MODE',{mode:'custom'});
+ for(const [id]of placeholderFields)await expect(page.getByTestId(id)).toBeHidden();
+ await send('JIRA_TRIM_SET_MODE',{mode:'showAll'});
+ for(const [id]of placeholderFields)await expect(page.getByTestId(id)).toBeVisible();
+ expect((await config()).sites[0].profiles).toEqual(profiles);
+}));

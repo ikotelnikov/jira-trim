@@ -30,6 +30,11 @@ A recognized rich-text field contains its matching `.tag-group`, the `jira.issue
 
 Recognize this strict Jira contract without globally treating FORM or the word None as empty. Typed None, zero, false, media, native values, label-wrapped controls, active editing and unknown content must stay nonempty conservatively. Filling a hidden field restores it; clearing re-hides it.
 
+### Additional empty read views (0.3.1)
+The supplied rich-text Add text variant includes an extra decoration sibling, issue.views.field.rich-text identity wrapper, Add-prefixed edit label, and a marked rich-text read container. The Due date read view has its canonical inline-edit container, empty edit button and Add due date placeholder. The number view adds a number container, nested Add number placeholder and a separately identified pinned-reorder control with Drag to reorder text. These are independently verified structural contracts; placeholder strings alone cannot establish emptiness. Fixtures preserve native LABEL tags and all load-bearing wrappers.
+
+Only empty markup was supplied; filled-state mutations are synthetic safety controls, not captured populated Jira DOM. The four review-user fields still require their own markup. No site permission or configuration-schema expansion is part of this fix.
+
 ### Buttons and button groups
 Allow explicit selection of native buttons by unique stable identities, including clicks on nested SVG paths and spans, without firing host actions. The three supplied action buttons have stable identities; their common wrapper is anonymous and upstream identity is unknown. Use existing boundary controls or approved group selection with bounded, verified identity/structure, not generated CSS or invented Jira group IDs. Preserve root/nav/application/own-UI guards and fail open on ambiguous or drifted boundaries.
 

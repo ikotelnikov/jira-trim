@@ -223,6 +223,57 @@
     if(placeholder.tagName!=='SPAN' || placeholder.children.length || placeholder.textContent.trim()!=='None' || placeholder.hasAttribute('data-testid'))return none;
     none.add(form);none.add(view);return none;
   }
+  // Closed supplied Add-placeholder read views, separate from legacy FORM/None.
+  // Match ordered wrappers and identities before suppressing any text.
+  function emptyAddChrome(anchor) {
+    const ignored=new Set(),id=anchor.getAttribute('data-testid')||'';
+    const rich=/^work-item-field\.rich-text\..+\.(?:unpinned|pinned|admin-pinned)-field$/.test(id);
+    const date=/^work-item-field\.date\.duedate\.(?:unpinned|pinned|admin-pinned)-field$/.test(id);
+    const number=/^work-item-field\.number\..+\.(?:unpinned|pinned|admin-pinned)-field$/.test(id);
+    if(!rich && !date && !number)return ignored;
+    const base=id.replace(/\.(?:unpinned|pinned|admin-pinned)-field$/,''),fieldKey=base.slice('work-item-field.rich-text.'.length);
+    const labels=anchor.querySelectorAll(Core.locatorSelector({kind:'testid',value:base+'.label'}));
+    if(labels.length!==1)return ignored;
+    const label=labels[0].textContent.trim();
+    if(!label)return ignored;
+    const part=(tag,attrs={},children=[],text=null)=>({tag,attrs,children,text});
+    const div=(children,attrs={})=>part('DIV',attrs,children);
+    const icon=part('SVG',{role:'presentation'});icon.icon=true;
+    const labelShape=part('LABEL',{'data-testid':base+'.label'},[part('SPAN',{'aria-hidden':'true'},[icon]),div([part('DIV',{},[],label)])]);
+    const view=div([div([part('SPAN',{},[],'Add text')],{'data-component-selector':'jira-issue-view-rich-text-inline-edit-view-container'})],{role:'presentation','data-read-view-fit-container-width':'true'});
+    const form=part('FORM',{role:'presentation'},[div([div([part('BUTTON',{type:'button','aria-label':'Add '+label+', edit'}),view])])]);
+    const compact=div([div([form])],{'data-component-selector':'jira.issue-view.common.inline-edit.compact-wrapper-control'});
+    const richTags=div([part('DIV',{'aria-hidden':'true'}),div([div([div([compact])],{role:'presentation','data-testid':'issue.views.field.rich-text.'+fieldKey})])],{'data-testid':base+'.tag-group'});
+    const numberText=part('SPAN',{'data-testid':'issue-field-number-readview-full.ui.number.span'},[part('SPAN',{},[],'Add number')]);
+    const inline=div([part('BUTTON',{type:'button','aria-label':'Edit '+label,'aria-hidden':'false'}),number?numberText:part('SPAN',{},[],'Add due date')],{'data-testid':'issue-field-inline-edit-read-view-container.ui.container',role:'presentation'});
+    const tags=rich?richTags:div([number?div([inline],{'data-testid':'fields.field-number.work-item-number-container'}):inline],{'data-testid':base+'.tag-group'});
+    const value=div([tags],{'data-testid':base+'.value-container'});
+    const handle=part('BUTTON',{'aria-live':'polite',type:'button','data-testid':id+'.pinned-reorder-drag-handle'},[part('SPAN',{},[part('SPAN',{'aria-hidden':'true'},[icon]),part('SPAN',{},[],'Drag to reorder')])]);
+    const trailing=div([div([handle])],{'data-testid':base+'.trailing-actions'});
+    const row=div(number?[div([labelShape,value]),trailing]:[div([labelShape,value])]);
+    const shape=div([row],{role:'button','aria-expanded':'false','data-testid':id});
+    // Stable proof and native-affordance semantics only; incidental VC, drop,
+    // interactive and tabindex metadata do not establish an empty field.
+    const markers=['id','data-testid','role','aria-label','aria-hidden','aria-live','type','aria-expanded','data-component-selector','data-read-view-fit-container-width'];
+    function matches(node,spec) {
+      if(!node || node.tagName.toUpperCase()!==spec.tag || markers.some(name=>node.getAttribute(name)!==(spec.attrs[name]??null)))return false;
+      if(spec.tag==='BUTTON' && /[^\s\u200b-\u200d\u2060\ufeff]/.test(node.value))return false;
+      if(spec.attrs['data-testid']) {
+        const testid=spec.attrs['data-testid'],scope=testid.startsWith(base+'.') || testid.startsWith('issue.views.field.rich-text.')?document:anchor;
+        if(scope.querySelectorAll(Core.locatorSelector({kind:'testid',value:testid})).length!==1)return false;
+      }
+      if(spec.icon)return Array.from(node.querySelectorAll('*')).every(child=>/^(svg|g|path|rect|circle|ellipse|line|polyline|polygon|use|defs|clippath|mask)$/i.test(child.tagName) && !markers.some(name=>child.hasAttribute(name))) && !node.textContent.trim();
+      if(node.children.length!==spec.children.length)return false;
+      if(spec.text!==null)return node.textContent.trim()===spec.text;
+      if(Array.from(node.childNodes).some(child=>child.nodeType===3&&child.textContent.trim()))return false;
+      return spec.children.every((child,index)=>matches(node.children[index],child));
+    }
+    if(matches(anchor,shape)) {
+      ignored.add(anchor.querySelector(Core.locatorSelector({kind:'testid',value:base+'.tag-group'})));
+      if(number)ignored.add(anchor.querySelector(Core.locatorSelector({kind:'testid',value:base+'.trailing-actions'})));
+    }
+    return ignored;
+  }
   function fieldIsEmpty(anchor) {
     if(!isField(anchor))return false;
     const nonblank=value=>String(value).replace(/[\s\u200b-\u200d\u2060\ufeff]/g,'').length>0;
@@ -230,6 +281,7 @@
     // Never use computed visibility: our own display:none must not mask new values.
     if(anchor.contains(document.activeElement) && document.activeElement.matches('input,textarea,select,[contenteditable]:not([contenteditable="false"]),[role="textbox"]'))return false;
     const chrome=emptyRichTextChrome(anchor);
+    for(const node of emptyAddChrome(anchor))chrome.add(node);
     // Plain DIV/SPAN tags do not prove a semantic widget empty. Inspect even
     // label/edit/icon descendants before suppressing their presentation chrome.
     function semanticValue(node) {
