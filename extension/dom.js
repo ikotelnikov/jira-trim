@@ -2,7 +2,7 @@
 (function (root) {
   'use strict';
   const Core=root.JiraTrimCore;
-  const FIELD=/^work-item-field\..+\.(?:unpinned|pinned|admin-pinned)-field$/;
+  const FIELD=/^work-item-field\..+\.(?:unpinned|pinned|admin-pinned|user-pinned)-field$/;
   const AUTOMATION='work-item-layout.automation-section-wrapper';
   const forbidden='html,body,main,nav,header,footer,[role="main"],[role="navigation"],[role="banner"],#jira-trim-root,#root,#app,#content,#jira-frontend';
   function safe(element) {
@@ -193,131 +193,145 @@
     return Array.from(heading.querySelectorAll('span,[data-testid$=".label"],[data-testid$=".title"]')).find(node=>!node.closest(controls)&&!node.querySelector(controls)&&node.textContent.trim()) || null;
   }
   function isField(element) {return !!element && FIELD.test(element.getAttribute('data-testid')||'');}
-  // Recognize one closed, observed Jira read-view contract, never generic None/forms.
-  function emptyRichTextChrome(anchor) {
-    const none=new Set(),id=anchor.getAttribute('data-testid')||'';
-    if(!/^work-item-field\.rich-text\..+\.(?:unpinned|pinned|admin-pinned)-field$/.test(id) || anchor.getAttribute('role')!=='button' || anchor.getAttribute('aria-expanded')!=='false')return none;
-    const base=id.replace(/\.(?:unpinned|pinned|admin-pinned)-field$/,''),one=selector=>{
-      const nodes=anchor.querySelectorAll(selector);return nodes.length===1?nodes[0]:null;
-    };
-    const label=one(Core.locatorSelector({kind:'testid',value:base+'.label'}));
-    const tags=one(Core.locatorSelector({kind:'testid',value:base+'.tag-group'}));
-    const compact=one('[data-component-selector="jira.issue-view.common.inline-edit.compact-wrapper-control"]');
-    if(!label || !tags || !compact || !tags.contains(compact))return none;
-    const plain=(node,tag,count)=>node?.tagName===tag && node.children.length===count && !Array.from(node.childNodes).some(child=>child.nodeType===3&&child.textContent.trim());
-    let chain=tags,depth=0;
-    while(chain!==compact && depth++<4 && plain(chain,'DIV',1))chain=chain.firstElementChild;
-    if(chain!==compact || !plain(compact,'DIV',1))return none;
-    const shell=compact.firstElementChild;
-    const nested=shell.children.length===1;
-    if(!plain(shell,'DIV',nested?1:2))return none;
-    const form=shell.firstElementChild;
-    if(!plain(form,'FORM',1) || form.getAttribute('role')!=='presentation' || !plain(form.firstElementChild,'DIV',1) || !plain(form.firstElementChild.firstElementChild,'DIV',nested?2:1))return none;
-    const inner=form.firstElementChild.firstElementChild,button=inner.firstElementChild;
-    const view=nested?inner.children[1]:shell.children[1];
-    if(!plain(button,'BUTTON',0) || button.getAttribute('aria-label')!==label.textContent.trim()+', edit')return none;
-    if(!plain(view,'DIV',1) || view.getAttribute('role')!=='presentation' || view.getAttribute('data-read-view-fit-container-width')!=='true' || !plain(view.firstElementChild,'DIV',1))return none;
-    const content='[data-testid="issue-internal-fields.text-area.text-content-area"]';
-    if(view.matches(content) || view.querySelector(content))return none;
-    const placeholder=view.firstElementChild.firstElementChild;
-    if(placeholder.tagName!=='SPAN' || placeholder.children.length || placeholder.textContent.trim()!=='None' || placeholder.hasAttribute('data-testid'))return none;
-    none.add(form);none.add(view);return none;
-  }
-  // Closed supplied Add-placeholder read views, separate from legacy FORM/None.
-  // Match ordered wrappers and identities before suppressing any text.
-  function emptyAddChrome(anchor) {
-    const ignored=new Set(),id=anchor.getAttribute('data-testid')||'';
-    const rich=/^work-item-field\.rich-text\..+\.(?:unpinned|pinned|admin-pinned)-field$/.test(id);
-    const date=/^work-item-field\.date\.duedate\.(?:unpinned|pinned|admin-pinned)-field$/.test(id);
-    const number=/^work-item-field\.number\..+\.(?:unpinned|pinned|admin-pinned)-field$/.test(id);
-    if(!rich && !date && !number)return ignored;
-    const base=id.replace(/\.(?:unpinned|pinned|admin-pinned)-field$/,''),fieldKey=base.slice('work-item-field.rich-text.'.length);
-    const labels=anchor.querySelectorAll(Core.locatorSelector({kind:'testid',value:base+'.label'}));
-    if(labels.length!==1)return ignored;
-    const label=labels[0].textContent.trim();
-    if(!label)return ignored;
-    const part=(tag,attrs={},children=[],text=null)=>({tag,attrs,children,text});
-    const div=(children,attrs={})=>part('DIV',attrs,children);
-    const icon=part('SVG',{role:'presentation'});icon.icon=true;
-    const labelShape=part('LABEL',{'data-testid':base+'.label'},[part('SPAN',{'aria-hidden':'true'},[icon]),div([part('DIV',{},[],label)])]);
-    const view=div([div([part('SPAN',{},[],'Add text')],{'data-component-selector':'jira-issue-view-rich-text-inline-edit-view-container'})],{role:'presentation','data-read-view-fit-container-width':'true'});
-    const form=part('FORM',{role:'presentation'},[div([div([part('BUTTON',{type:'button','aria-label':'Add '+label+', edit'}),view])])]);
-    const compact=div([div([form])],{'data-component-selector':'jira.issue-view.common.inline-edit.compact-wrapper-control'});
-    const richTags=div([part('DIV',{'aria-hidden':'true'}),div([div([div([compact])],{role:'presentation','data-testid':'issue.views.field.rich-text.'+fieldKey})])],{'data-testid':base+'.tag-group'});
-    const numberText=part('SPAN',{'data-testid':'issue-field-number-readview-full.ui.number.span'},[part('SPAN',{},[],'Add number')]);
-    const inline=div([part('BUTTON',{type:'button','aria-label':'Edit '+label,'aria-hidden':'false'}),number?numberText:part('SPAN',{},[],'Add due date')],{'data-testid':'issue-field-inline-edit-read-view-container.ui.container',role:'presentation'});
-    const tags=rich?richTags:div([number?div([inline],{'data-testid':'fields.field-number.work-item-number-container'}):inline],{'data-testid':base+'.tag-group'});
-    const value=div([tags],{'data-testid':base+'.value-container'});
-    const handle=part('BUTTON',{'aria-live':'polite',type:'button','data-testid':id+'.pinned-reorder-drag-handle'},[part('SPAN',{},[part('SPAN',{'aria-hidden':'true'},[icon]),part('SPAN',{},[],'Drag to reorder')])]);
-    const trailing=div([div([handle])],{'data-testid':base+'.trailing-actions'});
-    const row=div(number?[div([labelShape,value]),trailing]:[div([labelShape,value])]);
-    const shape=div([row],{role:'button','aria-expanded':'false','data-testid':id});
-    // Stable proof and native-affordance semantics only; incidental VC, drop,
-    // interactive and tabindex metadata do not establish an empty field.
-    const markers=['id','data-testid','role','aria-label','aria-hidden','aria-live','type','aria-expanded','data-component-selector','data-read-view-fit-container-width'];
-    function matches(node,spec) {
-      if(!node || node.tagName.toUpperCase()!==spec.tag || markers.some(name=>node.getAttribute(name)!==(spec.attrs[name]??null)))return false;
-      if(spec.tag==='BUTTON' && /[^\s\u200b-\u200d\u2060\ufeff]/.test(node.value))return false;
-      if(spec.attrs['data-testid']) {
-        const testid=spec.attrs['data-testid'],scope=testid.startsWith(base+'.') || testid.startsWith('issue.views.field.rich-text.')?document:anchor;
-        if(scope.querySelectorAll(Core.locatorSelector({kind:'testid',value:testid})).length!==1)return false;
-      }
-      if(spec.icon)return Array.from(node.querySelectorAll('*')).every(child=>/^(svg|g|path|rect|circle|ellipse|line|polyline|polygon|use|defs|clippath|mask)$/i.test(child.tagName) && !markers.some(name=>child.hasAttribute(name))) && !node.textContent.trim();
-      if(node.children.length!==spec.children.length)return false;
-      if(spec.text!==null)return node.textContent.trim()===spec.text;
-      if(Array.from(node.childNodes).some(child=>child.nodeType===3&&child.textContent.trim()))return false;
-      return spec.children.every((child,index)=>matches(node.children[index],child));
-    }
-    if(matches(anchor,shape)) {
-      ignored.add(anchor.querySelector(Core.locatorSelector({kind:'testid',value:base+'.tag-group'})));
-      if(number)ignored.add(anchor.querySelector(Core.locatorSelector({kind:'testid',value:base+'.trailing-actions'})));
-    }
-    return ignored;
-  }
   let diagnosticClassification=null;
-  function fieldIsEmpty(anchor) {
-    const result=fieldIsEmptyValue(anchor);
-    if(diagnosticClassification)diagnosticClassification(anchor,result);
-    return result;
+  const nonblank=value=>String(value??'').replace(/[\s\u200b-\u200d\u2060\ufeff]/g,'').length>0;
+  const savedContent='[data-testid="issue-internal-fields.text-area.text-content-area"]';
+  const rendererComponents=new Set(['jira.issue-view.common.inline-edit.compact-wrapper-control','jira-issue-view-rich-text-inline-edit-view-container','jira-issue-view-select-inline-edit-read-view-container']);
+  // One bounded, visibility-independent walk: chrome can suppress text, never
+  // native/semantic/media values or unfamiliar widgets nested inside it.
+  function scanValue(anchor,ignored=new Set(),forms=new Set()) {
+    let count=0,present=false,unknown=false;
+    function walk(node,chrome=false,depth=0,native=false) {
+      if(++count>1200 || depth>40){unknown=true;return;}
+      if(node.nodeType===3){if(!chrome && !native && nonblank(node.textContent))present=true;return;}
+      if(node.nodeType!==1)return;
+      if(node.matches('script,style'))return;
+      const tag=node.tagName.toUpperCase();
+      if(node.hasAttribute('data-component-selector') && !rendererComponents.has(node.getAttribute('data-component-selector')))unknown=true;
+      if(tag==='BUTTON' && nonblank(node.value))present=true;
+      if(node.matches('img,picture,video,audio,canvas,iframe,object,embed,a[href],[data-testid*="attachment"]'))present=true;
+      if(node.matches('[contenteditable]:not([contenteditable="false"]),[role="textbox"]'))unknown=true;
+      if(node.getAttribute('aria-selected')==='true' || ['aria-valuenow','aria-valuetext'].some(attr=>nonblank(node.getAttribute(attr))))present=true;
+      for(const role of (node.getAttribute('role')||'').trim().split(/\s+/).filter(Boolean)) {
+        if(['none','presentation','heading'].includes(role))continue;
+        if(role==='img' && node.matches('svg,[data-testid$=".icon"]'))continue;
+        if(role==='button' && (node===anchor || ignored.has(node) || node.matches('[data-testid$="edit-button"],[data-testid$=".edit"]')))continue;
+        unknown=true;
+      }
+      // Native descendants carry semantics, not option labels/default text values.
+      const control=node.matches('input,textarea,select');
+      if(control || native && node.matches('option,optgroup')) {
+        if(control && !node.matches('input[type="hidden"]') && (node.matches('select[multiple]')?Array.from(node.selectedOptions).some(option=>nonblank(option.value)):nonblank(node.value)))present=true;
+        for(const child of node.childNodes)walk(child,true,depth+1,true);
+        return;
+      }
+      if(tag==='FORM' && !forms.has(node))unknown=true;
+      if(!/^(DIV|SPAN|P|H[1-6]|LABEL|BUTTON|SECTION|ARTICLE|UL|OL|LI|DL|DT|DD|TABLE|THEAD|TBODY|TR|TD|TH|STRONG|EM|B|I|U|S|SMALL|TIME|CODE|PRE|BLOCKQUOTE|HR|FORM|BR|WBR|SVG|G|PATH|RECT|CIRCLE|ELLIPSE|LINE|POLYLINE|POLYGON|USE|TITLE|DESC|DEFS|CLIPPATH|MASK|IMG|PICTURE|VIDEO|AUDIO|CANVAS|IFRAME|OBJECT|EMBED|A)$/.test(tag))unknown=true;
+      chrome=chrome || ignored.has(node) || node.matches('[data-testid$=".label"],svg,[data-testid$=".icon"],[data-testid$="edit-button"],[data-testid$=".edit"],[data-testid*="placeholder"],.ProseMirror-trailingBreak');
+      if(node.matches(savedContent))chrome=false;
+      for(const child of node.childNodes)walk(child,chrome,depth+1,native);
+    }
+    walk(anchor);
+    return present?{state:'present',reason:'value-evidence'}:unknown?{state:'unknown',reason:'unknown-widget'}:{state:'empty',reason:'blank-value'};
   }
-  function fieldIsEmptyValue(anchor) {
-    if(!isField(anchor))return false;
-    const nonblank=value=>String(value).replace(/[\s\u200b-\u200d\u2060\ufeff]/g,'').length>0;
-    const nativeValue=node=>!node.matches('input[type="hidden"]') && (node.matches('select[multiple]') ? Array.from(node.selectedOptions).some(option=>nonblank(option.value)) : nonblank(node.value));
-    // Never use computed visibility: our own display:none must not mask new values.
-    if(anchor.contains(document.activeElement) && document.activeElement.matches('input,textarea,select,[contenteditable]:not([contenteditable="false"]),[role="textbox"]'))return false;
-    const chrome=emptyRichTextChrome(anchor);
-    for(const node of emptyAddChrome(anchor))chrome.add(node);
-    // Plain DIV/SPAN tags do not prove a semantic widget empty. Inspect even
-    // label/edit/icon descendants before suppressing their presentation chrome.
-    function semanticValue(node) {
-      if(node.getAttribute('aria-selected')==='true')return true;
-      if(['aria-valuenow','aria-valuetext'].some(name=>node.hasAttribute(name) && nonblank(node.getAttribute(name))))return true;
-      return (node.getAttribute('role')||'').trim().split(/\s+/).filter(Boolean).some(role=>{
-        if(['none','presentation','heading'].includes(role))return false;
-        if(role==='img' && node.matches('svg,[data-testid$=".icon"]'))return false;
-        if(role==='button' && (node===anchor || node.matches('[data-testid$="edit-button"],[data-testid$=".edit"]')))return false;
-        return true;
-      });
+  function valueLabelText(label) {
+    function text(node) {
+      if(node.nodeType===3)return node.textContent;
+      if(node.nodeType!==1 || node.matches('svg,[aria-hidden="true"]'))return '';
+      return Array.from(node.childNodes,text).join('');
     }
-    if([anchor,...anchor.querySelectorAll('[role],[aria-valuenow],[aria-valuetext],[aria-selected="true"]')].some(semanticValue))return false;
-    // Values/editors/media remain significant even inside labels or edit chrome.
-    if(Array.from(anchor.querySelectorAll('input,textarea,select,[contenteditable]:not([contenteditable="false"]),[role="textbox"],img,picture,video,audio,canvas,iframe,object,embed,a[href],[data-testid*="attachment"]')).some(node=>node.matches('input,textarea,select')?nativeValue(node):true))return false;
-    // Only explicit label chrome suppresses text; still inspect its descendant values.
-    function hasValue(node,labelChrome=false) {
-      if(chrome.has(node))return false;
-      if(node.nodeType===3)return !labelChrome && nonblank(node.textContent);
-      if(node.nodeType!==1)return false;
-      if(node.matches('input,textarea,select'))return nativeValue(node);
-      if(node.matches('svg,[data-testid$=".icon"],[data-testid$="edit-button"],[data-testid$=".edit"],script,style'))return false;
-      labelChrome=labelChrome || node.matches('[data-testid$=".label"]');
-      if(node.matches('[contenteditable]:not([contenteditable="false"]),[role="textbox"]'))return true;
-      if(node.matches('img,picture,video,audio,canvas,iframe,object,embed,a[href],[data-testid*="attachment"]'))return true;
-      if(node.matches('[data-testid*="placeholder"],.ProseMirror-trailingBreak,br,wbr'))return false;
-      if(!/^(DIV|SPAN|P|H[1-6]|LABEL|BUTTON|SECTION|ARTICLE|UL|OL|LI|DL|DT|DD|TABLE|THEAD|TBODY|TR|TD|TH|STRONG|EM|B|I|U|S|SMALL|TIME|CODE|PRE|BLOCKQUOTE|HR)$/.test(node.tagName))return true;
-      return Array.from(node.childNodes).some(child=>hasValue(child,labelChrome));
+    return text(label).trim();
+  }
+  function promptLeaf(node) {
+    for(let depth=0;node?.tagName==='DIV' && depth<6 && node.children.length===1 && !Array.from(node.childNodes).some(child=>child.nodeType===3 && nonblank(child.textContent)) && !node.hasAttribute('data-testid');depth++)node=node.firstElementChild;
+    return node;
+  }
+  function classifyInline(anchor) {
+    const id=anchor.getAttribute('data-testid'),base=id.replace(/\.(?:unpinned|pinned|admin-pinned|user-pinned)-field$/,''),one=value=>{
+      const nodes=anchor.querySelectorAll(Core.locatorSelector({kind:'testid',value}));return nodes.length===1?nodes[0]:null;
+    };
+    const label=one(base+'.label'),tags=one(base+'.tag-group'),value=one(base+'.value-container');
+    if(!label || !tags || !value || !value.contains(tags)) {
+      const evidence=scanValue(anchor);
+      return evidence.state==='present'?evidence:{state:'unknown',reason:'ambiguous-value'};
     }
-    return !Array.from(anchor.childNodes).some(node=>hasValue(node));
+    const type=id.split('.')[1],prompts={user:'Add user',labels:'Add labels',date:base.endsWith('.duedate')?'Add due date':'Add date',number:'Add number','single-select':'Add option','cascading-select':'Add option',parent:'Add parent',sprint:'Add sprint'};
+    const views=tags.querySelectorAll('[data-testid="issue-field-inline-edit-read-view-container.ui.container"]');
+    const view=views.length===1?views[0]:null,button=view?.firstElementChild;
+    let content=view?.children.length===2?view.lastElementChild:null;
+    const ignored=new Set();
+    if(type==='user')content=content?.tagName==='DIV' && content.children.length===1?content.firstElementChild:null;
+    if(type==='number')content=content?.getAttribute('data-testid')==='issue-field-number-readview-full.ui.number.span' && one('fields.field-number.work-item-number-container')?.contains(view) && content.children.length===1?content.firstElementChild:null;
+    if(type==='sprint')content=content?.querySelector('[data-testid="issue-field-sprint-readview-full.ui.sprint.sprint-content.view-sprint-content"]')?.firstElementChild;
+    const prompt=promptLeaf(content);
+    if(view?.getAttribute('role')==='presentation' && button?.tagName==='BUTTON' && button.getAttribute('type')==='button' && !nonblank(button.textContent) && ['Edit '+valueLabelText(label),...(type==='user'?['None- edit '+valueLabelText(label)]:[])].includes(button.getAttribute('aria-label')) && prompt?.tagName==='SPAN' && !prompt.children.length && !prompt.hasAttribute('data-testid') && (prompt.textContent.trim()===prompts[type] || !nonblank(prompt.textContent)) && !prompt.closest(savedContent)){
+      ignored.add(button);ignored.add(prompt);
+    }
+    for(const node of anchor.querySelectorAll('[data-testid]'))if(node.getAttribute('data-testid')===id+'.pinned-reorder-drag-handle' && node.closest(Core.locatorSelector({kind:'testid',value:base+'.trailing-actions'})) && node.textContent.trim()==='Drag to reorder')ignored.add(node);
+    const result=scanValue(anchor,ignored);
+    if(result.state!=='empty')return result;
+    return anchor.getAttribute('role')==='button' && anchor.getAttribute('aria-expanded')==='false' && ignored.has(prompt)?{state:'empty',reason:'read-view-prompt'}:{state:'unknown',reason:'unproven-read-view'};
+  }
+  function classifyPresentation(anchor) {
+    const id=anchor.getAttribute('data-testid'),base=id.replace(/\.(?:unpinned|pinned|admin-pinned|user-pinned)-field$/,''),one=(scope,selector)=>{
+      const nodes=scope.querySelectorAll(selector);return nodes.length===1?nodes[0]:null;
+    };
+    const label=one(anchor,Core.locatorSelector({kind:'testid',value:base+'.label'})),tags=one(anchor,Core.locatorSelector({kind:'testid',value:base+'.tag-group'}));
+    const type=id.split('.')[1];
+    const compact=tags && (type==='time-tracking'?tags:one(tags,type==='rich-text'?'[data-component-selector="jira.issue-view.common.inline-edit.compact-wrapper-control"]':'[data-testid="issue.views.field.select.common.select-inline-edit.fixVersions.field-inline-edit-state-less--container"]'));
+    const view=compact && one(compact,'[data-read-view-fit-container-width="true"]'),form=compact && one(compact,'form[role="presentation"]'),button=form && one(form,'button');
+    const ignored=new Set(),forms=new Set();
+    let proven=false;
+    if(label && view?.getAttribute('role')==='presentation' && form && button?.getAttribute('type')==='button' && !nonblank(button.textContent) && (form.contains(view) && button.parentElement===view.parentElement || form.parentElement===view.parentElement)) {
+      const add=one(view,type==='multi-fix-version'?'[data-component-selector="jira-issue-view-select-inline-edit-read-view-container"]':'[data-component-selector="jira-issue-view-rich-text-inline-edit-view-container"]');
+      const prompt=promptLeaf(type==='time-tracking'?one(view,'small')?.firstElementChild:add?add.firstElementChild:view.firstElementChild?.firstElementChild);
+      const expected=type==='time-tracking'?'No time logged':type==='multi-fix-version'?'None':add?'Add text':'None';
+      const edit=type==='time-tracking'?'No time logged- edit , edit':type==='multi-fix-version'?valueLabelText(label)+', None selected, edit':(add?'Add ':'')+valueLabelText(label)+', edit';
+      if((type!=='multi-fix-version' || add) && prompt?.tagName==='SPAN' && !prompt.children.length && !prompt.hasAttribute('data-testid') && prompt.textContent.trim()===expected && button.getAttribute('aria-label')===edit && !view.matches(savedContent) && !view.querySelector(savedContent)) {
+        ignored.add(prompt);ignored.add(button);forms.add(form);proven=true;
+      }
+    }
+    for(const node of anchor.querySelectorAll('[data-testid]'))if(node.getAttribute('data-testid')===id+'.pinned-reorder-drag-handle' && node.closest(Core.locatorSelector({kind:'testid',value:base+'.trailing-actions'})) && node.textContent.trim()==='Drag to reorder')ignored.add(node);
+    const result=scanValue(anchor,ignored,forms);
+    if(result.state!=='empty')return result;
+    if(!tags && !anchor.querySelector('form,[data-read-view-fit-container-width],[data-component-selector]'))return result;
+    return proven && anchor.getAttribute('role')==='button' && anchor.getAttribute('aria-expanded')==='false'?{state:'empty',reason:'read-view-prompt'}:{state:'unknown',reason:'unproven-read-view'};
+  }
+  function classifyField(anchor) {
+    if(!(anchor instanceof Element) || !isField(anchor))return {state:'unknown',reason:'not-field'};
+    const matches=document.querySelectorAll(Core.locatorSelector({kind:'testid',value:anchor.getAttribute('data-testid')}));
+    if(!anchor.isConnected || matches.length!==1 || matches[0]!==anchor)return {state:'unknown',reason:'ambiguous-field'};
+    let nodes=0;
+    function withinLimit(node,depth=0) {
+      if(++nodes>1200 || depth>40)return false;
+      for(let child=node.firstChild;child;child=child.nextSibling)if(!withinLimit(child,depth+1))return false;
+      return true;
+    }
+    if(!withinLimit(anchor))return {state:'unknown',reason:'scan-limit'};
+    const base=anchor.getAttribute('data-testid').replace(/\.(?:unpinned|pinned|admin-pinned|user-pinned)-field$/,'');
+    for(const suffix of ['.label','.tag-group','.value-container'])if(anchor.querySelectorAll(Core.locatorSelector({kind:'testid',value:base+suffix})).length>1)return {state:'unknown',reason:'ambiguous-value'};
+    if(anchor.contains(document.activeElement) || anchor.getAttribute('aria-expanded')==='true')return {state:'unknown',reason:'active-editor'};
+    if(!anchor.querySelector('[data-testid$=".tag-group"],[data-testid$=".value-container"],form,[data-component-selector],[data-read-view-fit-container-width]'))return scanValue(anchor);
+    if(/^work-item-field\.(?:user|labels|date|number|single-select|cascading-select|parent|sprint)\./.test(anchor.getAttribute('data-testid')))return classifyInline(anchor);
+    if(/^work-item-field\.(?:rich-text|time-tracking|multi-fix-version)\./.test(anchor.getAttribute('data-testid')))return classifyPresentation(anchor);
+    if(/^work-item-field\.assignee\./.test(anchor.getAttribute('data-testid'))) {
+      const tags=anchor.querySelector(Core.locatorSelector({kind:'testid',value:base+'.tag-group'}));
+      const label=anchor.querySelector(Core.locatorSelector({kind:'testid',value:base+'.label'}));
+      const button=tags?.querySelector('[data-testid="issue-field-inline-edit-read-view-container.ui.container"] > button');
+      if(label && tags?.textContent.trim()==='Unassigned' && button?.getAttribute('aria-label')==='Unassigned- edit '+valueLabelText(label)) {
+        const chrome=new Set(Array.from(tags.querySelectorAll('span')).filter(node=>!node.children.length && node.textContent.trim()==='Unassigned'));
+        for(const node of anchor.querySelectorAll('[data-testid]'))if(node.getAttribute('data-testid')===anchor.getAttribute('data-testid')+'.pinned-reorder-drag-handle' && node.textContent.trim()==='Drag to reorder')chrome.add(node);
+        const evidence=scanValue(anchor,chrome);
+        return evidence.state==='present'?evidence:{state:'unknown',reason:'unsupported-default'};
+      }
+    }
+    const result=scanValue(anchor);
+    return result.state==='empty' && anchor.querySelector('[data-testid$=".tag-group"],[data-component-selector]')?{state:'unknown',reason:'unknown-renderer'}:result;
+  }
+  function fieldIsEmpty(anchor) {
+    const info=classifyField(anchor),result=info.state==='empty';
+    if(diagnosticClassification)diagnosticClassification(anchor,result,info);
+    return result;
   }
   function anchorsFor(rule) {
     if(rule.locator.kind==='button-group')return [buttonGroupTarget(rule.locator)].filter(Boolean);
@@ -345,8 +359,9 @@
     }).filter(Boolean);
   }
   // Ephemeral targets only: discovery never creates a rule or persistent identity.
-  function emptyFieldTargets() {
-    return Array.from(document.querySelectorAll('[data-testid]')).filter(anchor=>isField(anchor) && safe(anchor) && document.querySelectorAll(Core.locatorSelector({kind:'testid',value:anchor.getAttribute('data-testid')})).length===1 && fieldIsEmpty(anchor)).map(wrapper).filter(safe);
+  function emptyFieldTargets(anchors) {
+    const source=anchors===undefined?document.querySelectorAll('[data-testid]'):anchors;
+    return Array.from(new Set(source)).filter(anchor=>anchor instanceof Element && anchor.isConnected && isField(anchor) && safe(anchor) && fieldIsEmpty(anchor)).map(wrapper).filter(safe);
   }
   function candidates(query) {
     const term=query.trim().toLocaleLowerCase();
@@ -372,5 +387,5 @@
     while(node?.parentElement&&node.parentElement!==candidate.element)node=node.parentElement;
     return node&&safe(node)?{anchor:candidate.anchor,element:node}:null;
   }
-  root.JiraTrimDOM={diagnosticGeneration:'diag-dom-1',setDiagnosticClassification:listener=>{diagnosticClassification=typeof listener==='function'?listener:null;},emptyFieldTargets,safe,field,isField,fieldIsEmpty,supportsEmpty,wrapper,candidateFrom,locatorFor,labelFor,makeRule,resolveRule,candidates,wider,narrower};
+  root.JiraTrimDOM={diagnosticGeneration:'diag-dom-1',setDiagnosticClassification:listener=>{diagnosticClassification=typeof listener==='function'?listener:null;},emptyFieldTargets,safe,field,isField,classifyField,fieldIsEmpty,supportsEmpty,wrapper,candidateFrom,locatorFor,labelFor,makeRule,resolveRule,candidates,wider,narrower};
 })(window);

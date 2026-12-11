@@ -1,0 +1,347 @@
+{
+  "schemaVersion": 1,
+  "provenance": "SYNTHETIC DEMO: independently sanitized passive field subtrees; no host scripts, assets, classifier predictions or account content.",
+  "coverage": {
+    "fieldCount": 40,
+    "knownSuffixes": [
+      "unpinned-field",
+      "pinned-field",
+      "admin-pinned-field",
+      "user-pinned-field"
+    ],
+    "observedSuffixes": [
+      "unpinned-field",
+      "admin-pinned-field",
+      "user-pinned-field"
+    ],
+    "uncertainties": [
+      "No pinned-field wrapper occurs in the source snapshot; none was invented.",
+      "Unassigned assignee is conservatively unknown pending an explicit product semantic decision.",
+      "Only observed states are captured; this is not a complete empty/filled pair matrix for every type.",
+      "Passive DOM replay does not establish host hydration, live application state, original styles or original page layout.",
+      "Native INPUT, SELECT and TEXTAREA controls do not occur inside these captured field subtrees; none was invented."
+    ]
+  },
+  "fields": [
+    {
+      "syntheticid": "work-item-field.time-tracking.timetracking.unpinned-field",
+      "label": "Synthetic field 01",
+      "type": "time-tracking",
+      "suffix": "unpinned-field",
+      "expected": "empty",
+      "reason": "Presentation read view explicitly reports no logged time."
+    },
+    {
+      "syntheticid": "work-item-field.rich-text.customfield_40002.unpinned-field",
+      "label": "Synthetic field 02",
+      "type": "rich-text",
+      "suffix": "unpinned-field",
+      "expected": "empty",
+      "reason": "Compact presentation read view contains only its empty-state prompt and no stored content renderer."
+    },
+    {
+      "syntheticid": "work-item-field.rich-text.description.unpinned-field",
+      "label": "Synthetic field 03",
+      "type": "rich-text",
+      "suffix": "unpinned-field",
+      "expected": "present",
+      "reason": "Stored rich-text renderer contains nonempty paragraph content, independently of its Add edit-button name."
+    },
+    {
+      "syntheticid": "work-item-field.rich-text.customfield_40004.unpinned-field",
+      "label": "Synthetic field 04",
+      "type": "rich-text",
+      "suffix": "unpinned-field",
+      "expected": "present",
+      "reason": "Stored rich-text renderer contains nonempty paragraph content, independently of its Add edit-button name."
+    },
+    {
+      "syntheticid": "work-item-field.rich-text.environment.unpinned-field",
+      "label": "Synthetic field 05",
+      "type": "rich-text",
+      "suffix": "unpinned-field",
+      "expected": "empty",
+      "reason": "Compact presentation read view contains only its empty-state prompt and no stored content renderer."
+    },
+    {
+      "syntheticid": "work-item-field.rich-text.customfield_40006.unpinned-field",
+      "label": "Synthetic field 06",
+      "type": "rich-text",
+      "suffix": "unpinned-field",
+      "expected": "empty",
+      "reason": "Compact presentation read view contains only its empty-state prompt and no stored content renderer."
+    },
+    {
+      "syntheticid": "work-item-field.rich-text.customfield_40007.unpinned-field",
+      "label": "Synthetic field 07",
+      "type": "rich-text",
+      "suffix": "unpinned-field",
+      "expected": "empty",
+      "reason": "Compact presentation read view contains only its empty-state prompt and no stored content renderer."
+    },
+    {
+      "syntheticid": "work-item-field.user.customfield_40008.unpinned-field",
+      "label": "Synthetic field 08",
+      "type": "user",
+      "suffix": "unpinned-field",
+      "expected": "empty",
+      "reason": "User read view contains only the add-user prompt and no selected-user content."
+    },
+    {
+      "syntheticid": "work-item-field.user.customfield_40009.unpinned-field",
+      "label": "Synthetic field 09",
+      "type": "user",
+      "suffix": "unpinned-field",
+      "expected": "empty",
+      "reason": "User read view contains only the add-user prompt and no selected-user content."
+    },
+    {
+      "syntheticid": "work-item-field.user.customfield_40010.unpinned-field",
+      "label": "Synthetic field 10",
+      "type": "user",
+      "suffix": "unpinned-field",
+      "expected": "empty",
+      "reason": "User read view contains only the add-user prompt and no selected-user content."
+    },
+    {
+      "syntheticid": "work-item-field.user.customfield_40011.unpinned-field",
+      "label": "Synthetic field 11",
+      "type": "user",
+      "suffix": "unpinned-field",
+      "expected": "empty",
+      "reason": "User read view contains only the add-user prompt and no selected-user content."
+    },
+    {
+      "syntheticid": "work-item-field.date.duedate.unpinned-field",
+      "label": "Synthetic field 12",
+      "type": "date",
+      "suffix": "unpinned-field",
+      "expected": "empty",
+      "reason": "Date read view contains only its type-specific add-date prompt."
+    },
+    {
+      "syntheticid": "work-item-field.rich-text.customfield_40013.unpinned-field",
+      "label": "Synthetic field 13",
+      "type": "rich-text",
+      "suffix": "unpinned-field",
+      "expected": "empty",
+      "reason": "Compact presentation read view contains only its empty-state prompt and no stored content renderer."
+    },
+    {
+      "syntheticid": "work-item-field.rich-text.customfield_40014.unpinned-field",
+      "label": "Synthetic field 14",
+      "type": "rich-text",
+      "suffix": "unpinned-field",
+      "expected": "empty",
+      "reason": "Compact presentation read view contains only its empty-state prompt and no stored content renderer."
+    },
+    {
+      "syntheticid": "work-item-field.labels.labels.admin-pinned-field",
+      "label": "Synthetic field 15",
+      "type": "labels",
+      "suffix": "admin-pinned-field",
+      "expected": "empty",
+      "reason": "Labels read view contains only the add-labels prompt and no stored chips."
+    },
+    {
+      "syntheticid": "work-item-field.components.components.admin-pinned-field",
+      "label": "Synthetic field 16",
+      "type": "components",
+      "suffix": "admin-pinned-field",
+      "expected": "present",
+      "reason": "Component read view contains a stored chip with nonempty tag content."
+    },
+    {
+      "syntheticid": "work-item-field.multi-fix-version.fixVersions.admin-pinned-field",
+      "label": "Synthetic field 17",
+      "type": "multi-fix-version",
+      "suffix": "admin-pinned-field",
+      "expected": "empty",
+      "reason": "Presentation select read view reports no selection and contains no selected-version content."
+    },
+    {
+      "syntheticid": "work-item-field.assignee.admin-pinned-field",
+      "label": "Synthetic field 18",
+      "type": "assignee",
+      "suffix": "admin-pinned-field",
+      "expected": "unknown",
+      "reason": "Assignee read view explicitly displays Unassigned; policy is unresolved, so retain it conservatively."
+    },
+    {
+      "syntheticid": "work-item-field.number.customfield_40019.admin-pinned-field",
+      "label": "Synthetic field 19",
+      "type": "number",
+      "suffix": "admin-pinned-field",
+      "expected": "empty",
+      "reason": "Number renderer contains only the add-number prompt, with no stored numeric value."
+    },
+    {
+      "syntheticid": "work-item-field.sprint.customfield_40020.user-pinned-field",
+      "label": "Synthetic field 20",
+      "type": "sprint",
+      "suffix": "user-pinned-field",
+      "expected": "empty",
+      "reason": "Sprint content renderer contains only the add-sprint prompt and no selected sprint."
+    },
+    {
+      "syntheticid": "work-item-field.single-select.customfield_40021.admin-pinned-field",
+      "label": "Synthetic field 21",
+      "type": "single-select",
+      "suffix": "admin-pinned-field",
+      "expected": "empty",
+      "reason": "Select read view contains only the add-option prompt and no selected option."
+    },
+    {
+      "syntheticid": "work-item-field.priority.priority.admin-pinned-field",
+      "label": "Synthetic field 22",
+      "type": "priority",
+      "suffix": "admin-pinned-field",
+      "expected": "present",
+      "reason": "Priority read view contains a nonempty selected value and an image."
+    },
+    {
+      "syntheticid": "work-item-field.single-select.customfield_40023.admin-pinned-field",
+      "label": "Synthetic field 23",
+      "type": "single-select",
+      "suffix": "admin-pinned-field",
+      "expected": "empty",
+      "reason": "Select read view contains only the add-option prompt and no selected option."
+    },
+    {
+      "syntheticid": "work-item-field.number.customfield_40024.admin-pinned-field",
+      "label": "Synthetic field 24",
+      "type": "number",
+      "suffix": "admin-pinned-field",
+      "expected": "empty",
+      "reason": "Number renderer contains only the add-number prompt, with no stored numeric value."
+    },
+    {
+      "syntheticid": "work-item-field.number.customfield_40025.admin-pinned-field",
+      "label": "Synthetic field 25",
+      "type": "number",
+      "suffix": "admin-pinned-field",
+      "expected": "present",
+      "reason": "Number read-view marker directly contains meaningful numeric zero."
+    },
+    {
+      "syntheticid": "work-item-field.date.customfield_40026.admin-pinned-field",
+      "label": "Synthetic field 26",
+      "type": "date",
+      "suffix": "admin-pinned-field",
+      "expected": "empty",
+      "reason": "Date read view contains only its type-specific add-date prompt."
+    },
+    {
+      "syntheticid": "work-item-field.cascading-select.customfield_40027.admin-pinned-field",
+      "label": "Synthetic field 27",
+      "type": "cascading-select",
+      "suffix": "admin-pinned-field",
+      "expected": "empty",
+      "reason": "Inspected cascading-select leaf contains only the add-option prompt, with no parent or child selection."
+    },
+    {
+      "syntheticid": "work-item-field.user.customfield_40028.admin-pinned-field",
+      "label": "Synthetic field 28",
+      "type": "user",
+      "suffix": "admin-pinned-field",
+      "expected": "empty",
+      "reason": "User read view contains only the add-user prompt and no selected-user content."
+    },
+    {
+      "syntheticid": "work-item-field.user.customfield_40029.admin-pinned-field",
+      "label": "Synthetic field 29",
+      "type": "user",
+      "suffix": "admin-pinned-field",
+      "expected": "empty",
+      "reason": "User read view contains only the add-user prompt and no selected-user content."
+    },
+    {
+      "syntheticid": "work-item-field.labels.customfield_40030.admin-pinned-field",
+      "label": "Synthetic field 30",
+      "type": "labels",
+      "suffix": "admin-pinned-field",
+      "expected": "empty",
+      "reason": "Labels read view contains only the add-labels prompt and no stored chips."
+    },
+    {
+      "syntheticid": "work-item-field.user.reporter.admin-pinned-field",
+      "label": "Synthetic field 31",
+      "type": "user",
+      "suffix": "admin-pinned-field",
+      "expected": "present",
+      "reason": "User read view contains a selected-user profile structure, nonempty name and avatar image."
+    },
+    {
+      "syntheticid": "work-item-field.single-select.customfield_40032.admin-pinned-field",
+      "label": "Synthetic field 32",
+      "type": "single-select",
+      "suffix": "admin-pinned-field",
+      "expected": "empty",
+      "reason": "Select read view contains only the add-option prompt and no selected option."
+    },
+    {
+      "syntheticid": "work-item-field.parent.parent.admin-pinned-field",
+      "label": "Synthetic field 33",
+      "type": "parent",
+      "suffix": "admin-pinned-field",
+      "expected": "empty",
+      "reason": "Parent read view contains only the add-parent prompt and no linked parent."
+    },
+    {
+      "syntheticid": "work-item-field.number.customfield_40034.admin-pinned-field",
+      "label": "Synthetic field 34",
+      "type": "number",
+      "suffix": "admin-pinned-field",
+      "expected": "empty",
+      "reason": "Number renderer contains only the add-number prompt, with no stored numeric value."
+    },
+    {
+      "syntheticid": "work-item-field.single-select.customfield_40035.admin-pinned-field",
+      "label": "Synthetic field 35",
+      "type": "single-select",
+      "suffix": "admin-pinned-field",
+      "expected": "empty",
+      "reason": "Select read view contains only the add-option prompt and no selected option."
+    },
+    {
+      "syntheticid": "work-item-field.date.customfield_40036.admin-pinned-field",
+      "label": "Synthetic field 36",
+      "type": "date",
+      "suffix": "admin-pinned-field",
+      "expected": "empty",
+      "reason": "Date read view contains only its type-specific add-date prompt."
+    },
+    {
+      "syntheticid": "work-item-field.number.customfield_40037.admin-pinned-field",
+      "label": "Synthetic field 37",
+      "type": "number",
+      "suffix": "admin-pinned-field",
+      "expected": "empty",
+      "reason": "Number renderer contains only the add-number prompt, with no stored numeric value."
+    },
+    {
+      "syntheticid": "work-item-field.number.customfield_40038.admin-pinned-field",
+      "label": "Synthetic field 38",
+      "type": "number",
+      "suffix": "admin-pinned-field",
+      "expected": "empty",
+      "reason": "Number renderer contains only the add-number prompt, with no stored numeric value."
+    },
+    {
+      "syntheticid": "work-item-field.number.customfield_40039.admin-pinned-field",
+      "label": "Synthetic field 39",
+      "type": "number",
+      "suffix": "admin-pinned-field",
+      "expected": "empty",
+      "reason": "Number renderer contains only the add-number prompt, with no stored numeric value."
+    },
+    {
+      "syntheticid": "work-item-field.labels.customfield_40040.admin-pinned-field",
+      "label": "Synthetic field 40",
+      "type": "labels",
+      "suffix": "admin-pinned-field",
+      "expected": "empty",
+      "reason": "Labels read view contains only the add-labels prompt and no stored chips."
+    }
+  ]
+}

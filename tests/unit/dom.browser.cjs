@@ -6,10 +6,11 @@ const fs=require('node:fs');
 const path=require('node:path');
 const ext=path.join(__dirname,'../../extension');
 let browser;
-test.before(async()=>{browser=await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_PATH,args:['--no-sandbox']});});
+test.before(async()=>{browser=await chromium.launch({channel:'chromium',headless:true,executablePath:process.env.CHROMIUM_PATH,args:['--no-sandbox']});});
 test.after(async()=>{await browser?.close();});
 async function fixture(){
   const page=await browser.newPage();
+  await page.route('**/*',route=>route.abort());
   await page.route('https://jira.example/**',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><html><body></body></html>'}));
   await page.goto('https://jira.example/browse/ABC-1');
   await page.setContent(`<style>.field-shell{padding:24px}main{padding:8px}article{width:700px}</style><nav>Navigation</nav><main id="content"><article><div class="field-shell"><section data-testid="work-item-field.rich-text.environment.unpinned-field"><h3 data-testid="work-item-field.rich-text.environment.unpinned-field.label">Environment</h3><div contenteditable>Customer value</div></section></div><section data-testid="work-item-field.rich-text.customfield_10191.unpinned-field"><h3 data-testid="work-item-field.rich-text.customfield_10191.unpinned-field.label">Environment</h3><p>Second field value</p></section><section data-testid="work-item-layout.automation-section-wrapper"><h3 data-testid="work-item-layout.automation-section-collapsible-section"><span>Automation</span><button>Run</button></h3><p>Automation value</p></section></article></main>`);
@@ -17,6 +18,38 @@ async function fixture(){
   if(fs.existsSync(path.join(ext,'dom.js'))) await page.addScriptTag({path:path.join(ext,'dom.js')});
   return page;
 }
+for(const automatic of [true,false])test('blank native semantic value inside LABEL stays present and visible in '+(automatic?'automatic Compact':'saved conditional Custom'),async()=>{
+  const page=await fixture();
+  try {
+    const id='work-item-field.text.native_semantic.unpinned-field';
+    await page.setContent('<main><section data-testid="'+id+'"><label data-testid="field.label">Synthetic choice<input value="" role="combobox" aria-valuetext="Synthetic saved choice"></label></section><p>Retained neighbor</p></main>');
+    const rule=await page.evaluate(id=>{const anchor=document.querySelector('[data-testid="'+id+'"]');return JiraTrimDOM.makeRule({anchor,element:anchor},'block','empty');},id);
+    await contentFixture(page,automatic?[]:JSON.parse(JSON.stringify([rule])));
+    if(automatic)assert.equal((await page.evaluate(()=>testSend('JIRA_TRIM_SET_MODE','compact'))).ok,true);
+    const result=await page.evaluate(id=>{
+      const a=document.querySelector('[data-testid="'+id+'"]');
+      return {state:JiraTrimDOM.classifyField(a).state,nativeValue:a.querySelector('input').value,semanticValue:a.querySelector('input').getAttribute('aria-valuetext'),marked:a.hasAttribute('data-jira-trim-hidden'),visible:a.getClientRects().length>0,neighborVisible:document.querySelector('p').getClientRects().length>0,compactRules:testSite.profiles.compact.rules.length,customRules:testSite.profiles.custom.rules.length};
+    },id);
+    if(process.env.TRIM_CLASSIFIER_EVIDENCE)fs.appendFileSync(process.env.TRIM_CLASSIFIER_EVIDENCE,JSON.stringify({kind:'native-semantic-regression',automatic,...result})+'\n');
+    assert.deepEqual(result,{state:'present',nativeValue:'',semanticValue:'Synthetic saved choice',marked:false,visible:true,neighborVisible:true,compactRules:0,customRules:automatic?0:1});
+  }finally{await page.close();}
+});
+for(const automatic of [true,false])test('blank SELECT descendant ARIA selection inside LABEL stays present and visible in '+(automatic?'automatic Compact':'saved conditional Custom'),async()=>{
+  const page=await fixture();
+  try {
+    const id='work-item-field.text.native_descendant.unpinned-field';
+    await page.setContent('<main><section data-testid="'+id+'"><label data-testid="field.label">Synthetic choice<select><option value="" selected aria-selected="true">Synthetic selected choice</option></select></label></section><p>Retained neighbor</p></main>');
+    const rule=await page.evaluate(id=>{const anchor=document.querySelector('[data-testid="'+id+'"]');return JiraTrimDOM.makeRule({anchor,element:anchor},'block','empty');},id);
+    await contentFixture(page,automatic?[]:JSON.parse(JSON.stringify([rule])));
+    if(automatic)assert.equal((await page.evaluate(()=>testSend('JIRA_TRIM_SET_MODE','compact'))).ok,true);
+    const result=await page.evaluate(id=>{
+      const a=document.querySelector('[data-testid="'+id+'"]');
+      return {state:JiraTrimDOM.classifyField(a).state,nativeValue:a.querySelector('select').value,selected:a.querySelector('option').selected,semanticSelected:a.querySelector('option').getAttribute('aria-selected'),marked:a.hasAttribute('data-jira-trim-hidden'),visible:a.getClientRects().length>0,neighborVisible:document.querySelector('p').getClientRects().length>0};
+    },id);
+    if(process.env.TRIM_CLASSIFIER_EVIDENCE)fs.appendFileSync(process.env.TRIM_CLASSIFIER_EVIDENCE,JSON.stringify({kind:'native-descendant-regression',automatic,...result})+'\n');
+    assert.deepEqual(result,{state:'present',nativeValue:'',selected:true,semanticSelected:'true',marked:false,visible:true,neighborVisible:true});
+  }finally{await page.close();}
+});
 test('multiple selects inspect every selected native value, including explicit label descendants',async()=>{
   const page=await fixture();
   try {
@@ -56,6 +89,450 @@ for(const wrapped of [false,true])for(const automatic of [false,true])test('mult
       assert.equal(await field.isVisible(),values.some(value=>value!==''),JSON.stringify(values));
     }
     assert.equal(await page.locator('main p').isVisible(),true);
+  }finally{await page.close();}
+});
+test('value classifier reports explicit native evidence, unknown widgets and compatible diagnostics',async()=>{
+  const page=await fixture();
+  try {
+    const result=await page.evaluate(()=>{
+      const D=JiraTrimDOM,a=document.querySelector('[contenteditable]').parentElement;
+      const cases=[['<input value="">','empty'],['<input value="0">','present'],['<input value="false">','present'],['<select multiple><option value="" selected></option><option value="saved" selected>Saved</option></select>','present'],['<div role="future-widget"></div>','unknown']];
+      const states=cases.map(([html,expected])=>{a.innerHTML='<label data-testid="field.label">Synthetic label</label>'+html;return {expected,...D.classifyField(a)};});
+      let diagnostic;D.setDiagnosticClassification((anchor,empty,info)=>{diagnostic={same:anchor===a,empty,info};});
+      const bool=D.fieldIsEmpty(a);D.setDiagnosticClassification(null);
+      return {states,diagnostic,bool};
+    });
+    for(const {expected,state,reason} of result.states){assert.equal(state,expected);assert.match(reason,/^[a-z][a-z-]+$/);}
+    assert.equal(result.bool,false);assert.equal(result.diagnostic.same,true);assert.equal(result.diagnostic.empty,false);assert.equal(result.diagnostic.info.state,'unknown');
+  }finally{await page.close();}
+});
+function userMarkup(suffix='unpinned-field') {
+  const base='work-item-field.user.customfield_40007';
+  return `<main><div role="button" aria-expanded="false" data-testid="${base}.${suffix}"><div><div><label data-testid="${base}.label"><span aria-hidden="true"><svg role="presentation"><path></path></svg></span><div><div>Synthetic user</div></div></label><div data-testid="${base}.value-container"><div data-testid="${base}.tag-group"><div><div data-testid="issue-field-inline-edit-read-view-container.ui.container" role="presentation"><button type="button" aria-label="Edit Synthetic user" aria-hidden="false"></button><div><span>Add user</span></div></div></div></div></div></div></div></div><p>Retained neighbor</p></main>`;
+}
+test('user read view is value-focused through decorative churn and local label duplicates',async()=>{
+  const page=await fixture();
+  try {
+    await page.setContent(userMarkup());
+    const result=await page.evaluate(()=>{
+      const D=JiraTrimDOM,a=document.querySelector('[aria-expanded]'),states=[];
+      function sample(){states.push(D.classifyField(a).state);}
+      sample();
+      a.querySelector('label').after(a.querySelector('label').cloneNode(true));sample();
+      a.querySelectorAll('label')[1].remove();
+      document.querySelector('main').append(a.querySelector('label').cloneNode(true));sample();
+      const shell=document.createElement('section');a.firstElementChild.replaceWith(shell);shell.append(a.querySelector('[data-testid$=".value-container"]')||document.createElement('div'));
+      return states;
+    });
+    assert.deepEqual(result,['empty','unknown','empty']);
+    await page.setContent(userMarkup());
+    const states=await page.evaluate(()=>{
+      const D=JiraTrimDOM,a=document.querySelector('[aria-expanded]'),out=[];
+      const label=a.querySelector('label'),icon=label.querySelector('svg');
+      for(const mutate of [()=>icon.append(document.createElementNS('http://www.w3.org/2000/svg','path')),()=>label.firstElementChild.removeAttribute('aria-hidden'),()=>a.firstElementChild.id='synthetic-layout',()=>a.append(document.createElement('div')),()=>{const v=a.querySelector('[data-testid$=".value-container"]'),w=document.createElement('div');v.replaceWith(w);w.append(v);},()=>a.insertAdjacentHTML('beforeend','<div data-testid="work-item-field.user.customfield_40007.trailing-actions"><button type="button" data-testid="work-item-field.user.customfield_40007.unpinned-field.pinned-reorder-drag-handle"><span>Drag to reorder</span></button></div>')]){mutate();out.push(D.classifyField(a).state);}
+      return out;
+    });
+    assert.deepEqual(states,Array(6).fill('empty'));
+  }finally{await page.close();}
+});
+// Independent, full native trees: the producer did not use this classifier.
+const matrix=require('../e2e/value-field-matrix.json');
+const matrixHTML=fs.readFileSync(path.join(__dirname,'../e2e/value-field-matrix.html'),'utf8');
+const fieldContracts=matrix.fields.map((field,index)=>({index,type:field.type,suffix:field.suffix,base:field.syntheticid.replace(/\.(?:unpinned|pinned|admin-pinned|user-pinned)-field$/,''),state:field.expected,html:matrixHTML.split('<section class="synthetic-boundary" data-synthetic-boundary="'+(index+1)+'">')[1].split('<p class="synthetic-neighbor"')[0]}));
+function contractMarkup(contract) {
+  return '<main><div>'+contract.html+'</div><p>Retained neighbor</p></main>';
+}
+const nativeSemanticCases=[
+  {name:'saved ARIA text on combobox',attributes:'role="combobox" aria-valuetext="Synthetic saved choice"',state:'present'},
+  {name:'numeric ARIA zero',attributes:'role="spinbutton" aria-valuenow="0"',state:'present'},
+  {name:'selected native control',attributes:'role="option" aria-selected="true"',state:'present'},
+  {name:'semantic false wins over unknown role and editor',attributes:'role="future-widget" contenteditable="true" aria-valuetext="false"',state:'present'},
+  {name:'unsupported combobox',attributes:'role="combobox"',state:'unknown'},
+  {name:'unsupported role token',attributes:'role="presentation future-widget"',state:'unknown'},
+  {name:'textbox editor',attributes:'role="textbox"',state:'unknown'},
+  {name:'contenteditable editor',attributes:'contenteditable="true"',state:'unknown'},
+  {name:'plaintext editor',attributes:'contenteditable="plaintext-only"',state:'unknown'},
+  {name:'ordinary blank native',attributes:'',state:'empty'},
+  {name:'inactive semantic metadata',attributes:'role="presentation" contenteditable="false" aria-selected="false" aria-valuetext=" &#8203; " aria-valuenow=" "',state:'empty'},
+  {name:'allowed heading role',attributes:'role="heading"',state:'empty'}
+];
+function blankSemanticControl(tag,attributes) {
+  const attrs=' data-native-semantic-test="true" '+attributes;
+  return tag==='input'?'<input value=""'+attrs+'>':tag==='textarea'?'<textarea'+attrs+'></textarea>':'<select'+attrs+'><option value="" selected></option></select>';
+}
+function descendantSelectMarkup(tag,attributes,display=false) {
+  const option='<option value="" selected'+(tag==='option'?' '+attributes:'')+'>'+(display?'Synthetic placeholder':'')+'</option>';
+  return '<select data-native-descendant-test="true">'+(tag==='optgroup'?'<optgroup label="Synthetic group" '+attributes+'>'+option+'</optgroup>':option)+'<option value="unselected-saved">'+(display?'Unselected saved choice':'')+'</option></select>';
+}
+test('SELECT OPTION and OPTGROUP descendant guards ignore display text but retain semantic values and unknowns',async()=>{
+  const page=await fixture();
+  try {
+    const cases=['option','optgroup'].flatMap(tag=>nativeSemanticCases.map(semantic=>({...semantic,tag,html:descendantSelectMarkup(tag,semantic.attributes,true)})));
+    const results=await page.evaluate(cases=>{
+      const D=JiraTrimDOM,anchor=document.querySelector('[contenteditable]').parentElement,out=[];
+      anchor.dataset.testid='work-item-field.text.native_descendant.unpinned-field';
+      for(const location of ['label','value'])for(const c of cases){
+        anchor.innerHTML='<label data-testid="field.label">Synthetic choice'+(location==='label'?c.html:'')+'</label>'+(location==='value'?'<div data-testid="field.value-container">'+c.html+'</div>':'');
+        const rule=D.makeRule({anchor,element:anchor},'block','empty');
+        out.push({location,name:c.name,tag:c.tag,expected:c.state,state:D.classifyField(anchor).state,nativeValue:anchor.querySelector('select').value,automatic:D.emptyFieldTargets([anchor]).length>0,conditional:D.resolveRule(rule).includes(anchor)});
+      }
+      return out;
+    },cases);
+    assert.equal(results.length,2*cases.length);
+    for(const result of results)assert.deepEqual(result,{...result,state:result.expected,nativeValue:'',automatic:result.expected==='empty',conditional:result.expected==='empty'},result.location+' '+result.tag+' '+result.name);
+    if(process.env.TRIM_CLASSIFIER_EVIDENCE)fs.appendFileSync(process.env.TRIM_CLASSIFIER_EVIDENCE,JSON.stringify({kind:'native-descendant-display-guards',cases:results.length})+'\n');
+  }finally{await page.close();}
+});
+for(const automatic of [true,false])test('all 33 empty matrix fields honor OPTION and OPTGROUP descendant semantics in LABEL and value containers in '+(automatic?'automatic Compact':'saved conditional Custom'),async()=>{
+  const page=await fixture();
+  try {
+    const ids=matrix.fields.filter(f=>f.expected==='empty').map(f=>f.syntheticid);assert.equal(ids.length,33);
+    await page.setContent(matrixHTML);
+    const rules=await page.evaluate(ids=>ids.map(id=>{const anchor=document.querySelector('[data-testid="'+id+'"]');return JiraTrimDOM.makeRule({anchor,element:anchor},'block','empty');}),ids);
+    await contentFixture(page,automatic?[]:JSON.parse(JSON.stringify(rules)));
+    if(automatic)assert.equal((await page.evaluate(()=>testSend('JIRA_TRIM_SET_MODE','compact'))).ok,true);
+    for(const tag of ['option','optgroup'])for(const location of ['label','value'])for(const semantic of nativeSemanticCases){
+      await page.evaluate(({ids,location,html})=>ids.forEach(id=>{
+        const a=document.querySelector('[data-testid="'+id+'"]');a.querySelector('[data-native-descendant-test]')?.remove();
+        a.querySelector(location==='label'?'label':'[data-testid$=".value-container"],[data-testid$=".tag-group"]').insertAdjacentHTML('beforeend',html);
+      }),{ids,location,html:descendantSelectMarkup(tag,semantic.attributes)});
+      const hidden=semantic.state==='empty';
+      await page.waitForFunction(({ids,hidden})=>ids.every(id=>{const a=document.querySelector('[data-testid="'+id+'"]');return a.hasAttribute('data-jira-trim-hidden')===hidden && (a.getClientRects().length===0)===hidden;}),{ids,hidden},{timeout:5000});
+      const results=await page.evaluate(ids=>ids.map(id=>{
+        const a=document.querySelector('[data-testid="'+id+'"]'),D=JiraTrimDOM,rule={id:'a'.repeat(32),enabled:true,label:'Synthetic field',mode:'block',condition:'empty',ancestors:0,locator:{kind:'testid',value:id}};
+        return {id,state:D.classifyField(a).state,nativeValue:a.querySelector('select').value,automatic:D.emptyFieldTargets([a]).length>0,conditional:D.resolveRule(rule).includes(a),marked:a.hasAttribute('data-jira-trim-hidden'),visible:a.getClientRects().length>0};
+      }),ids);
+      for(const result of results)assert.deepEqual(result,{...result,state:semantic.state,nativeValue:'',automatic:hidden,conditional:hidden,marked:hidden,visible:!hidden},result.id+' '+location+' '+tag+' '+semantic.name);
+      if(process.env.TRIM_CLASSIFIER_EVIDENCE)fs.appendFileSync(process.env.TRIM_CLASSIFIER_EVIDENCE,JSON.stringify({kind:'matrix-native-descendant-guards',automatic,tag,location,name:semantic.name,state:semantic.state,fields:results.length})+'\n');
+    }
+    assert.equal(await page.evaluate(()=>testSite.profiles.compact.rules.length),0);
+    assert.equal(await page.evaluate(()=>testSite.profiles.custom.rules.length),automatic?0:33);
+    assert.equal(await page.locator('.synthetic-neighbor').first().isVisible(),true);
+  }finally{await page.close();}
+});
+test('native descendant traversal preserves cleared defaults and blank placeholders without counting unselected option values',async()=>{
+  const page=await fixture();
+  try {
+    const results=await page.evaluate(()=>{
+      const D=JiraTrimDOM,a=document.querySelector('[contenteditable]').parentElement,out=[];
+      const cases=[
+        ['single placeholder','<select><optgroup label="Saved group"><option value="" selected>None</option><option value="saved">Saved</option><option value="0">Zero</option><option value="false">False</option></optgroup></select>'],
+        ['multiple placeholder','<select multiple><option value="" selected>Add option</option><optgroup label="Saved group"><option value="0">Zero</option><option value="false">False</option></optgroup></select>'],
+        ['deselected single','<select><option value="saved">Saved</option><option value="0">Zero</option></select>'],
+        ['deselected multiple','<select multiple><option value="saved">Saved</option><option value="false">False</option></select>'],
+        ...['Saved','0','false','None','Add text'].map(value=>['cleared textarea '+value,'<textarea data-testid="issue-internal-fields.text-area.text-content-area">'+value+'</textarea>']),
+        ['cleared input','<input value="Saved default">'],['hidden native value','<input type="hidden" value="Saved">']
+      ];
+      for(const location of ['label','value'])for(const [name,html] of cases){
+        a.innerHTML='<label data-testid="field.label">Synthetic'+(location==='label'?html:'')+'</label>'+(location==='value'?'<div>'+html+'</div>':'');
+        const control=a.querySelector('input,textarea,select');if(name.startsWith('cleared'))control.value='';if(name.startsWith('deselected'))control.selectedIndex=-1;
+        const rule=D.makeRule({anchor:a,element:a},'block','empty');out.push({location,name,state:D.classifyField(a).state,automatic:D.emptyFieldTargets([a]).length>0,conditional:D.resolveRule(rule).includes(a)});
+      }
+      return out;
+    });
+    for(const result of results)assert.deepEqual(result,{...result,state:'empty',automatic:true,conditional:true},result.location+' '+result.name);
+    if(process.env.TRIM_CLASSIFIER_EVIDENCE)fs.appendFileSync(process.env.TRIM_CLASSIFIER_EVIDENCE,JSON.stringify({kind:'native-descendant-blank-compatibility',cases:results.length})+'\n');
+  }finally{await page.close();}
+});
+test('native descendant walk retains nested media and unfamiliar widgets through chrome and saved-content wrappers',async()=>{
+  const page=await fixture();
+  try {
+    const results=await page.evaluate(()=>{
+      const D=JiraTrimDOM,a=document.querySelector('[contenteditable]').parentElement,out=[];
+      const cases=[['display text','<span>Saved default display</span>','empty'],['media','<span><img alt="Synthetic media"></span>','present'],['semantic zero','<span aria-valuenow="0"></span>','present'],['unknown role','<span role="future-widget"></span>','unknown'],['unknown element','<synthetic-widget></synthetic-widget>','unknown'],['present wins unknown','<span role="future-widget"><span aria-valuetext="Saved"></span></span>','present']];
+      for(const location of ['label','value'])for(const native of ['input','textarea','option','optgroup'])for(const [name,html,expected] of cases){
+        a.innerHTML='<label data-testid="field.label">Synthetic</label><div class="value-area"></div>';
+        const control=document.createElement(['option','optgroup'].includes(native)?'select':native);let target=control;
+        if(native==='optgroup'){target=document.createElement('optgroup');control.append(target);}
+        if(['option','optgroup'].includes(native)){const option=document.createElement('option');option.value='';option.selected=true;target.append(option);if(native==='option')target=option;}
+        const wrapper=document.createElement('span');wrapper.dataset.testid='issue-internal-fields.text-area.text-content-area';wrapper.innerHTML=html;target.append(wrapper);
+        a.querySelector(location==='label'?'label':'.value-area').append(control);control.value='';
+        const rule=D.makeRule({anchor:a,element:a},'block','empty');out.push({location,native,name,expected,state:D.classifyField(a).state,automatic:D.emptyFieldTargets([a]).length>0,conditional:D.resolveRule(rule).includes(a)});
+      }
+      return out;
+    });
+    for(const result of results)assert.deepEqual(result,{...result,state:result.expected,automatic:result.expected==='empty',conditional:result.expected==='empty'},result.location+' '+result.native+' '+result.name);
+    if(process.env.TRIM_CLASSIFIER_EVIDENCE)fs.appendFileSync(process.env.TRIM_CLASSIFIER_EVIDENCE,JSON.stringify({kind:'native-descendant-nested-guards',cases:results.length})+'\n');
+  }finally{await page.close();}
+});
+test('native child scans share the exact 1200-node and depth-40 field bounds',async()=>{
+  const page=await fixture();
+  try {
+    const results=await page.evaluate(()=>{
+      const D=JiraTrimDOM,a=document.querySelector('[contenteditable]').parentElement,out=[];
+      function count(node){return 1+Array.from(node.childNodes).reduce((n,child)=>n+count(child),0);}
+      function depth(node){return node.childNodes.length?1+Math.max(...Array.from(node.childNodes,depth)):0;}
+      for(const location of ['label','value']){
+        function mount(){a.innerHTML='<label data-testid="field.label">Synthetic</label><div class="value-area"></div>';const s=document.createElement('select'),g=document.createElement('optgroup'),o=document.createElement('option');o.value='';o.selected=true;g.append(o);s.append(g);a.querySelector(location==='label'?'label':'.value-area').append(s);return {s,g,o};}
+        function sample(name,expected){const rule=D.makeRule({anchor:a,element:a},'block','empty');out.push({location,name,expected,nodes:count(a),depth:depth(a),...D.classifyField(a),automatic:D.emptyFieldTargets([a]).length>0,conditional:D.resolveRule(rule).includes(a)});}
+        const {g}=mount();while(count(a)<1200)g.append(document.createElement('option'));sample('node boundary','empty');g.append(document.createElement('option'));sample('node overflow','unknown');
+        let {o}=mount();while(depth(a)<40){const span=document.createElement('span');o.append(span);o=span;}sample('depth boundary','empty');o.append(document.createElement('span'));sample('depth overflow','unknown');
+      }
+      return out;
+    });
+    for(const result of results){assert.equal(result.state,result.expected,result.location+' '+result.name);assert.equal(result.automatic,result.expected==='empty');assert.equal(result.conditional,result.expected==='empty');if(result.expected==='unknown')assert.equal(result.reason,'scan-limit');}
+    for(const result of results.filter(r=>r.name==='node boundary'))assert.equal(result.nodes,1200);
+    for(const result of results.filter(r=>r.name==='depth boundary'))assert.equal(result.depth,40);
+    if(process.env.TRIM_CLASSIFIER_EVIDENCE)fs.appendFileSync(process.env.TRIM_CLASSIFIER_EVIDENCE,JSON.stringify({kind:'native-descendant-bounds',cases:results})+'\n');
+  }finally{await page.close();}
+});
+test('global native classifier guards apply across field identities before native leaf return',async()=>{
+  const page=await fixture();
+  try {
+    const types=['user','labels','date','number','single-select','cascading-select','parent','sprint','rich-text','time-tracking','multi-fix-version','assignee','text','future'];
+    const cases=['input','textarea','select'].flatMap(tag=>nativeSemanticCases.map(semantic=>({...semantic,tag,html:blankSemanticControl(tag,semantic.attributes)})));
+    const results=await page.evaluate(({types,cases})=>{
+      const D=JiraTrimDOM,anchor=document.querySelector('[contenteditable]').parentElement,out=[];
+      for(const type of types)for(const location of ['label','value'])for(const c of cases){
+        anchor.dataset.testid='work-item-field.'+type+'.native_guard.unpinned-field';
+        anchor.innerHTML='<label data-testid="field.label">Synthetic choice'+(location==='label'?c.html:'')+'</label>'+(location==='value'?'<div>'+c.html+'</div>':'');
+        const rule=D.makeRule({anchor,element:anchor},'block','empty');
+        out.push({type,location,name:c.name,tag:c.tag,expected:c.state,state:D.classifyField(anchor).state,nativeValue:anchor.querySelector('input,textarea,select').value,automatic:D.emptyFieldTargets([anchor]).length>0,conditional:D.resolveRule(rule).includes(anchor)});
+      }
+      return out;
+    },{types,cases});
+    assert.equal(results.length,types.length*2*cases.length);
+    for(const result of results)assert.deepEqual(result,{...result,state:result.expected,nativeValue:'',automatic:result.expected==='empty',conditional:result.expected==='empty'},result.type+' '+result.location+' '+result.tag+' '+result.name);
+    if(process.env.TRIM_CLASSIFIER_EVIDENCE)fs.appendFileSync(process.env.TRIM_CLASSIFIER_EVIDENCE,JSON.stringify({kind:'global-native-semantic-guards',cases:results.length,types:types.length})+'\n');
+  }finally{await page.close();}
+});
+for(const automatic of [true,false])test('all 33 empty matrix fields honor blank native semantic guards in LABEL and value containers in '+(automatic?'automatic Compact':'saved conditional Custom'),async()=>{
+  const page=await fixture();
+  try {
+    const emptyFields=matrix.fields.filter(f=>f.expected==='empty'),ids=emptyFields.map(f=>f.syntheticid);
+    assert.equal(ids.length,33,'independent expected-empty inventory');
+    await page.setContent(matrixHTML);
+    const rules=await page.evaluate(ids=>ids.map(id=>{const anchor=document.querySelector('[data-testid="'+id+'"]');return JiraTrimDOM.makeRule({anchor,element:anchor},'block','empty');}),ids);
+    await contentFixture(page,automatic?[]:JSON.parse(JSON.stringify(rules)));
+    if(automatic)assert.equal((await page.evaluate(()=>testSend('JIRA_TRIM_SET_MODE','compact'))).ok,true);
+    for(const tag of ['input','textarea','select'])for(const location of ['label','value'])for(const semantic of nativeSemanticCases){
+      await page.evaluate(({ids,location,html})=>ids.forEach(id=>{
+        const anchor=document.querySelector('[data-testid="'+id+'"]');anchor.querySelector('[data-native-semantic-test]')?.remove();
+        const target=anchor.querySelector(location==='label'?'label':'[data-testid$=".value-container"],[data-testid$=".tag-group"]');
+        target.insertAdjacentHTML('beforeend',html);
+      }),{ids,location,html:blankSemanticControl(tag,semantic.attributes)});
+      const hidden=semantic.state==='empty';
+      await page.waitForFunction(({ids,hidden})=>ids.every(id=>{
+        const a=document.querySelector('[data-testid="'+id+'"]');return a.hasAttribute('data-jira-trim-hidden')===hidden && (a.getClientRects().length===0)===hidden;
+      }),{ids,hidden},{timeout:5000});
+      const results=await page.evaluate(ids=>ids.map(id=>{
+        const a=document.querySelector('[data-testid="'+id+'"]'),D=JiraTrimDOM;
+        const rule={id:'a'.repeat(32),enabled:true,label:'Synthetic field',mode:'block',condition:'empty',ancestors:0,locator:{kind:'testid',value:id}};
+        return {id,state:D.classifyField(a).state,nativeValue:a.querySelector('[data-native-semantic-test]').value,automatic:D.emptyFieldTargets([a]).length>0,conditional:D.resolveRule(rule).includes(a),marked:a.hasAttribute('data-jira-trim-hidden'),visible:a.getClientRects().length>0};
+      }),ids);
+      assert.equal(results.length,33);
+      for(const result of results)assert.deepEqual(result,{...result,state:semantic.state,nativeValue:'',automatic:hidden,conditional:hidden,marked:hidden,visible:!hidden},result.id+' '+location+' '+tag+' '+semantic.name);
+      if(process.env.TRIM_CLASSIFIER_EVIDENCE)fs.appendFileSync(process.env.TRIM_CLASSIFIER_EVIDENCE,JSON.stringify({kind:'matrix-native-semantic-guards',automatic,tag,location,name:semantic.name,state:semantic.state,fields:results.length})+'\n');
+    }
+    assert.equal(await page.evaluate(()=>testSite.profiles.compact.rules.length),0);
+    assert.equal(await page.evaluate(()=>testSite.profiles.custom.rules.length),automatic?0:33);
+    assert.equal(await page.locator('.synthetic-neighbor').first().isVisible(),true);
+    for(const field of matrix.fields.filter(f=>f.expected!=='empty'))assert.equal(await page.getByTestId(field.syntheticid).isVisible(),true,field.syntheticid);
+  }finally{await page.close();}
+});
+test('native semantic guard ordering preserves hidden input values and present wins over unknown',async()=>{
+  const page=await fixture();
+  try {
+    const results=await page.evaluate(()=>{
+      const D=JiraTrimDOM,anchor=document.querySelector('[contenteditable]').parentElement,out=[];
+      const cases=[
+        ['hidden saved value','<input type="hidden" value="Saved">','empty'],
+        ['hidden zero','<input type="hidden" value="0">','empty'],
+        ['hidden semantic zero','<input type="hidden" value="" aria-valuenow="0">','present'],
+        ['hidden unknown role','<input type="hidden" value="Saved" role="future-widget">','unknown'],
+        ['native zero with unknown role','<input value="0" role="future-widget">','present'],
+        ['native false with editor metadata','<textarea contenteditable="true">false</textarea>','present'],
+        ['native selected false with unknown role','<select role="future-widget"><option value="false" selected>False</option></select>','present']
+      ];
+      for(const wrapped of [false,true])for(const [name,html,expected] of cases){
+        anchor.innerHTML='<label data-testid="field.label">Synthetic'+(wrapped?html:'')+'</label>'+(wrapped?'':html);
+        out.push({name,wrapped,expected,state:D.classifyField(anchor).state});
+      }
+      return out;
+    });
+    for(const result of results)assert.equal(result.state,result.expected,result.name+' wrapped='+result.wrapped);
+  }finally{await page.close();}
+});
+for(const type of ['labels','date','number','single-select','cascading-select','parent','sprint'])test('bounded inline '+type+' observed read views and suffixes preserve synthetic filled controls',async()=>{
+  const page=await fixture();
+  try {
+    for(const contract of fieldContracts.filter(c=>c.type===type)){
+      await page.setContent(contractMarkup(contract));
+      const state=await page.evaluate(()=>JiraTrimDOM.classifyField(document.querySelector('main > div > [data-testid]')).state);
+      assert.equal(state,contract.state,type+' '+contract.suffix+' #'+contract.index);
+      if(contract.state!=='empty')continue;
+      for(const saved of ['0','false','None','Add user','Add labels','Add text','Add number','Add date','Add option','Add parent','Add sprint']){
+        await page.setContent(contractMarkup(contract));
+        const state=await page.evaluate(saved=>{
+          const a=document.querySelector('main > div > [data-testid]'),tags=a.querySelector('[data-testid$=".tag-group"]');
+          tags.insertAdjacentHTML('beforeend','<div data-testid="issue-internal-fields.text-area.text-content-area">'+saved+'</div>');return JiraTrimDOM.classifyField(a).state;
+        },saved);
+        assert.equal(state,'present',type+' saved '+saved+' (synthetic populated safety control)');
+      }
+    }
+  }finally{await page.close();}
+});
+test('bounded rich read views tolerate cosmetic ancestors without mistaking saved prompt literals for emptiness',async()=>{
+  const page=await fixture();
+  try {
+    for(const contract of fieldContracts.filter(c=>c.type==='rich-text')){
+      await page.setContent(contractMarkup(contract));
+      const states=await page.evaluate(()=>{
+        const a=document.querySelector('main > div > [data-testid]'),out=[JiraTrimDOM.classifyField(a).state];
+        a.firstElementChild.id='synthetic-layout';a.append(document.createElement('div'));
+        const label=a.querySelector('label'),replacement=document.createElement('div');replacement.dataset.testid=label.dataset.testid;replacement.append(...label.childNodes);label.replaceWith(replacement);
+        a.after(replacement.cloneNode(true));a.querySelector('svg')?.removeAttribute('role');out.push(JiraTrimDOM.classifyField(a).state);
+        const view=a.querySelector('[data-read-view-fit-container-width]');view.insertAdjacentHTML('beforeend','<div data-testid="issue-internal-fields.text-area.text-content-area">Add text</div>');out.push(JiraTrimDOM.classifyField(a).state);
+        return out;
+      });
+      assert.deepEqual(states,[contract.state,contract.state,'present'],'rich contract #'+contract.index);
+    }
+  }finally{await page.close();}
+});
+for(const type of ['time-tracking','multi-fix-version'])test('bounded presentation '+type+' empty proof and synthetic saved-content safety',async()=>{
+  const page=await fixture();
+  try {
+    const contract=fieldContracts.find(c=>c.type===type);
+    await page.setContent(contractMarkup(contract));
+    const result=await page.evaluate(()=>{
+      const a=document.querySelector('main > div > [data-testid]'),states=[JiraTrimDOM.classifyField(a).state];
+      a.firstElementChild.id='synthetic-layout';a.append(document.createElement('div'));states.push(JiraTrimDOM.classifyField(a).state);
+      a.querySelector('[data-read-view-fit-container-width]').insertAdjacentHTML('beforeend','<div data-testid="issue-internal-fields.text-area.text-content-area">None</div>');states.push(JiraTrimDOM.classifyField(a).state);return states;
+    });
+    assert.deepEqual(result,['empty','empty','present']);
+    await page.setContent(contractMarkup(contract));
+    await page.evaluate(()=>document.querySelector('form').setAttribute('role','future-widget'));
+    assert.notEqual(await page.evaluate(()=>JiraTrimDOM.classifyField(document.querySelector('main > div > [data-testid]')).state),'empty');
+  }finally{await page.close();}
+});
+test('bounded discovery reconciles only supplied unique connected fields and fails open on ambiguous or unknown renderers',async()=>{
+  const page=await fixture();
+  try {
+    await page.setContent('<main>'+[0,1,7,19].map(i=>contractMarkup(fieldContracts[i]).replace(/^<main>|<\/main>$/g,'')).join('')+'</main>');
+    const result=await page.evaluate(()=>{
+      const D=JiraTrimDOM,fields=Array.from(document.querySelectorAll('main [data-testid]')).filter(D.isField),a=fields[0],b=fields[1];
+      const subset=D.emptyFieldTargets(new Set([a,a])).map(t=>D.field(t)||t);
+      a.after(a.cloneNode(true));const duplicate=D.classifyField(a);a.nextElementSibling.remove();
+      const detached=a.cloneNode(true),foreignDoc=document.implementation.createHTMLDocument('Synthetic'),foreign=a.cloneNode(true);foreignDoc.body.append(foreign);const foreignSubset=D.emptyFieldTargets([foreign]).length,other=document.createElement('div');other.dataset.testid='work-item-field.future.customfield_49999.unpinned-field';other.innerHTML='<label data-testid="work-item-field.future.customfield_49999.label">Synthetic</label><div data-testid="work-item-field.future.customfield_49999.tag-group"><div></div></div>';a.after(other);
+      const unknown=D.classifyField(other);
+      const emptySubset=D.emptyFieldTargets([]).length,detachedSubset=D.emptyFieldTargets([detached]).length;
+      b.append(b.querySelector('[data-testid$=".tag-group"]').cloneNode(true));const ambiguous=D.classifyField(b);
+      return {subset:subset.length,only:subset[0]===a,duplicate:duplicate.state,unknown:unknown.state,emptySubset,detachedSubset,foreignSubset,ambiguous:ambiguous.state};
+    });
+    assert.deepEqual(result,{subset:1,only:true,duplicate:'unknown',unknown:'unknown',emptySubset:0,detachedSubset:0,foreignSubset:0,ambiguous:'unknown'});
+  }finally{await page.close();}
+});
+test('independent 40-field matrix preserves native LABEL trees, zero, templates and conservative Unassigned',async()=>{
+  const page=await fixture();
+  try {
+    await page.route('**/*',route=>route.abort());
+    await page.setContent(matrixHTML);
+    const results=await page.evaluate(fields=>fields.map(({syntheticid})=>{const a=document.querySelector('[data-testid="'+syntheticid+'"]');return {id:syntheticid,isField:JiraTrimDOM.isField(a),labelTag:a.querySelector('[data-testid$=".label"]').tagName,...JiraTrimDOM.classifyField(a)};}),matrix.fields);
+    assert.equal(results.length,matrix.coverage.fieldCount);
+    for(const [index,result] of results.entries()){assert.equal(result.isField,true,result.id);assert.equal(result.labelTag,'LABEL',result.id);assert.equal(result.state,matrix.fields[index].expected,result.id);}
+    assert.deepEqual(results.reduce((counts,{state})=>(counts[state]=(counts[state]||0)+1,counts),{}),{empty:33,present:6,unknown:1});
+  }finally{await page.close();}
+});
+test('bounded value paths survive empty wrapper churn and large or deeply ambiguous trees stay visible',async()=>{
+  const page=await fixture();
+  try {
+    for(const contract of fieldContracts.filter(c=>c.state==='empty')){
+      await page.setContent(contractMarkup(contract));
+      const states=await page.evaluate(()=>{
+        const a=document.querySelector('main > div > [data-testid]'),tags=a.querySelector('[data-testid$=".tag-group"]');
+        const prompt=Array.from(tags.querySelectorAll('span')).find(s=>!s.children.length && /^(?:Add |None$|No time logged$)/.test(s.textContent.trim()));
+        const wrapper=document.createElement('div');prompt.replaceWith(wrapper);wrapper.append(prompt);
+        const before=JiraTrimDOM.classifyField(a).state;
+        prompt.textContent='Synthetic saved value';const filled=JiraTrimDOM.classifyField(a).state;
+        return [before,filled];
+      });
+      assert.deepEqual(states,['empty','present'],'empty wrapper #'+contract.index);
+    }
+    await page.setContent(userMarkup());
+    const result=await page.evaluate(()=>{
+      const a=document.querySelector('[aria-expanded]'),huge=document.createElement('div');
+      for(let i=0;i<2000;i++)huge.append(document.createElement('span'));a.append(huge);
+      const wide=JiraTrimDOM.classifyField(a);huge.remove();let node=a;for(let i=0;i<70;i++){const div=document.createElement('div');node.append(div);node=div;}
+      return {wide,deep:JiraTrimDOM.classifyField(a)};
+    });
+    assert.deepEqual(result,{wide:{state:'unknown',reason:'scan-limit'},deep:{state:'unknown',reason:'scan-limit'}});
+  }finally{await page.close();}
+});
+test('positive native and media evidence wins even with missing metadata or Unassigned defaults, and focused read views stay visible',async()=>{
+  const page=await fixture();
+  try {
+    const contracts=[fieldContracts[7],fieldContracts[17],fieldContracts[18]];
+    for(const contract of contracts){
+      for(const html of ['<input value="0">','<textarea>false</textarea>','<img alt="Synthetic media">','<a href="#synthetic">Synthetic link</a>']){
+        await page.setContent(contractMarkup(contract));
+        const states=await page.evaluate(html=>{
+          const a=document.querySelector('main > div > [data-testid]'),label=a.querySelector('[data-testid$=".label"]');label.insertAdjacentHTML('beforeend',html);
+          const valid=JiraTrimDOM.classifyField(a).state;a.querySelector('[data-testid$=".value-container"]').removeAttribute('data-testid');return [valid,JiraTrimDOM.classifyField(a).state];
+        },html);
+        assert.deepEqual(states,['present','present'],contract.type+' '+html);
+      }
+    }
+    await page.setContent(userMarkup());
+    await page.evaluate(()=>document.querySelector('[aria-expanded]').tabIndex=0);
+    await page.locator('[aria-expanded]').focus();
+    assert.equal(await page.evaluate(()=>JiraTrimDOM.classifyField(document.querySelector('[aria-expanded]')).state),'unknown');
+  }finally{await page.close();}
+});
+for(const automatic of [true,false])test('all observed empty families fill clear remount and remain constant during decorative churn in '+(automatic?'Compact':'conditional Custom'),async()=>{
+  const page=await fixture();
+  try {
+    await page.route('**/*',route=>route.abort());await page.setContent(matrixHTML);
+    const rules=await page.evaluate(fields=>fields.filter(f=>f.expected==='empty').map(({syntheticid})=>{const a=document.querySelector('[data-testid="'+syntheticid+'"]');return JiraTrimDOM.makeRule({anchor:a,element:a},'block','empty');}),matrix.fields);
+    await contentFixture(page,automatic?[]:rules);if(automatic)assert.equal((await page.evaluate(()=>testSend('JIRA_TRIM_SET_MODE','compact'))).ok,true);
+    const ids=matrix.fields.filter(f=>f.expected==='empty').map(f=>f.syntheticid);
+    async function settled(hidden){await page.waitForFunction(({ids,hidden})=>ids.every(id=>document.querySelector('[data-testid="'+id+'"]').hasAttribute('data-jira-trim-hidden')===hidden),{ids,hidden},{timeout:5000});}
+    await settled(true);
+    await page.evaluate(ids=>{
+      window.livePrompts=ids.map(id=>{const a=document.querySelector('[data-testid="'+id+'"]'),tags=a.querySelector('[data-testid$=".tag-group"]');const node=Array.from(tags.querySelectorAll('span')).find(s=>!s.children.length && /^(?:Add |None$|No time logged$)/.test(s.textContent.trim()));return {node,text:node.textContent};});
+      livePrompts.forEach(({node})=>node.firstChild.data='Synthetic saved value');
+    },ids);await settled(false);
+    await page.evaluate(()=>livePrompts.forEach(({node,text})=>node.firstChild.data=text));await settled(true);
+    await page.evaluate(ids=>ids.forEach(id=>{const a=document.querySelector('[data-testid="'+id+'"]'),copy=a.cloneNode(true);copy.removeAttribute('data-jira-trim-hidden');a.replaceWith(copy);}),ids);await settled(true);
+    await page.evaluate(ids=>{
+      window.churnTransitions=0;window.churnObserver=new MutationObserver(records=>{churnTransitions+=records.filter(r=>r.attributeName==='data-jira-trim-hidden').length;});
+      const anchors=ids.map(id=>document.querySelector('[data-testid="'+id+'"]'));anchors.forEach(a=>churnObserver.observe(a,{attributes:true}));
+      window.churnTicks=0;window.churnTimer=setInterval(()=>{churnTicks++;anchors.forEach(a=>{a.firstElementChild.id='synthetic-layout-'+churnTicks;const wrapper=document.createElement('div');wrapper.setAttribute('aria-hidden','true');a.append(wrapper);wrapper.remove();a.querySelector('svg')?.setAttribute('aria-label','Synthetic decorative icon '+churnTicks);});},15);
+    },ids);
+    await page.waitForTimeout(900);
+    const control=await page.evaluate(ids=>{clearInterval(churnTimer);churnObserver.disconnect();return {ticks:churnTicks,transitions:churnTransitions,allHidden:ids.every(id=>document.querySelector('[data-testid="'+id+'"]').hasAttribute('data-jira-trim-hidden'))};},ids);
+    assert.ok(control.ticks>=10);assert.equal(control.transitions,0);assert.equal(control.allHidden,true);
+    if(process.env.TRIM_CLASSIFIER_EVIDENCE)fs.appendFileSync(process.env.TRIM_CLASSIFIER_EVIDENCE,JSON.stringify({kind:'live-matrix',automatic,emptyFields:ids.length,...control})+'\n');
+    for(const field of matrix.fields.filter(f=>f.expected!=='empty'))assert.equal(await page.getByTestId(field.syntheticid).isVisible(),true,field.syntheticid);
+  }finally{await page.close();}
+});
+test('generic blank native compatibility never authorizes empty unknown renderer subtrees',async()=>{
+  const page=await fixture();
+  try {
+    const result=await page.evaluate(()=>{
+      const a=document.querySelector('[contenteditable]').parentElement,out=[];
+      for(const type of ['user','number','date','rich-text','future'])for(const [html,expected] of [['<input value="">','empty'],['<div data-component-selector="synthetic-unknown-renderer"></div>','unknown'],['<div data-component-selector="synthetic-unknown-renderer"><span>None</span></div>','present']]){
+        a.dataset.testid='work-item-field.'+type+'.customfield_49000.unpinned-field';a.innerHTML='<label data-testid="field.label">Synthetic label</label>'+html;
+        out.push({type,expected,state:JiraTrimDOM.classifyField(a).state});
+      }
+      return out;
+    });
+    for(const resultCase of result)assert.equal(resultCase.state,resultCase.expected,resultCase.type+' '+resultCase.expected);
+  }finally{await page.close();}
+});
+test('presentation and inline adapters require value renderer markers and preserve unknown component descendants',async()=>{
+  const page=await fixture();
+  try {
+    for(const contract of fieldContracts.filter(c=>c.state==='empty')){
+      await page.setContent(contractMarkup(contract));
+      const result=await page.evaluate(()=>{
+        const a=document.querySelector('main > div > [data-testid]'),tags=a.querySelector('[data-testid$=".tag-group"]');
+        tags.insertAdjacentHTML('beforeend','<div data-component-selector="synthetic-unknown-renderer"></div>');return JiraTrimDOM.classifyField(a).state;
+      });
+      assert.notEqual(result,'empty','unknown renderer #'+contract.index);
+    }
+    await page.setContent(contractMarkup(fieldContracts.find(c=>c.type==='multi-fix-version')));
+    await page.evaluate(()=>document.querySelector('[data-component-selector="jira-issue-view-select-inline-edit-read-view-container"]').removeAttribute('data-component-selector'));
+    assert.notEqual(await page.evaluate(()=>JiraTrimDOM.classifyField(document.querySelector('main > div > [data-testid]')).state),'empty');
   }finally{await page.close();}
 });
 const semanticCases=[
@@ -178,8 +655,8 @@ test('Add number diagnostic isolates placeholder and drag text as independent si
   const page=await fixture();
   try {
     for(const [name,html,expected] of [
-      ['placeholder alone',numberMarkup().replace('>Drag to reorder<','><'),false],
-      ['drag text alone',numberMarkup().replace('>Add number<','><'),false],
+      ['placeholder alone',numberMarkup().replace('>Drag to reorder<','><'),true],
+      ['drag text alone',numberMarkup().replace('>Add number<','><'),true],
       ['both blank',numberMarkup().replace('>Drag to reorder<','><').replace('>Add number<','><'),true]
     ]){await page.setContent(html);assert.equal((await addClassification(page)).empty,expected,name);}
   }finally{await page.close();}
@@ -226,12 +703,12 @@ for(const contract of addContracts)test('Add '+contract.kind+' closed contract p
   try {
     const results=await page.evaluate(({html,contract})=>{
       const D=JiraTrimDOM,out=[],selector='[data-testid="'+contract.base+(contract.kind==='number'?'.admin-pinned-field':'.unpinned-field')+'"]';
-      function run(name,mutate){
+      function run(name,mutate,expected=false){
         document.body.innerHTML=html;
         const a=document.querySelector(selector),tags=a.querySelector('[data-testid$=".tag-group"]'),value=a.querySelector(contract.valueSelector);
         mutate(a,tags,value);
         const rule={id:'a'.repeat(32),enabled:true,label:'Synthetic field',mode:'block',condition:'empty',ancestors:0,locator:{kind:'testid',value:contract.base+(contract.kind==='number'?'.admin-pinned-field':'.unpinned-field')}};
-        out.push({name,empty:D.fieldIsEmpty(a),automatic:D.emptyFieldTargets().includes(D.wrapper(a)),conditional:D.resolveRule(rule).includes(a)});
+        out.push({name,expected,empty:D.fieldIsEmpty(a),automatic:D.emptyFieldTargets().includes(D.wrapper(a)),conditional:D.resolveRule(rule).includes(a)});
       }
       document.body.innerHTML=html;
       const original=document.querySelector(selector);
@@ -240,10 +717,16 @@ for(const contract of addContracts)test('Add '+contract.kind+' closed contract p
       const nodes=[original,...original.querySelectorAll('*')].filter(node=>node.tagName.toLowerCase()!=='path');
       for(const [index,node] of nodes.entries())for(const attr of proofNames.filter(attr=>node.hasAttribute(attr))){
         // Root identity loss must fail field candidacy as well as rule resolution.
-        for(const missing of [true,false])run((missing?'missing ':'mismatch ')+index+' '+attr,a=>{
-          const target=[a,...a.querySelectorAll('*')].filter(node=>node.tagName.toLowerCase()!=='path')[index];
-          if(missing)target.removeAttribute(attr);else target.setAttribute(attr,attr==='data-testid'?'synthetic.unknown':attr==='role'?'future-widget':'unexpected');
-        });
+        // Value proof is local. Cosmetic label/icon/drag metadata no longer
+        // participates in emptiness; unknown roles and value markers still do.
+        for(const missing of [true,false]){
+          const id=node.getAttribute('data-testid')||'';
+          const cosmetic=['aria-hidden','aria-live'].includes(attr) || attr==='role' && missing && node!==original && node.tagName!=='FORM' && !node.hasAttribute('data-read-view-fit-container-width') && node.getAttribute('data-testid')!=='issue-field-inline-edit-read-view-container.ui.container' || attr==='type' && id.endsWith('pinned-reorder-drag-handle') || attr==='data-testid' && (id.startsWith('issue.views.field.rich-text.') || contract.kind==='rich' && id.endsWith('.value-container'));
+          run((missing?'missing ':'mismatch ')+index+' '+attr,a=>{
+            const target=[a,...a.querySelectorAll('*')].filter(node=>node.tagName.toLowerCase()!=='path')[index];
+            if(missing)target.removeAttribute(attr);else target.setAttribute(attr,attr==='data-testid'?'synthetic.unknown':attr==='role'?'future-widget':'unexpected');
+          },cosmetic);
+        }
       }
       for(const text of ['0','-3','false','None','Add text','Add due date','Add number'])run('typed '+text,(_a,_tags,value)=>{value.dataset.testid='issue-internal-fields.text-area.text-content-area';value.firstChild.data=text;});
       for(const text of ['0','-3','false','None','A saved value'])run('plain value '+text,(_a,_tags,value)=>value.firstChild.data=text);
@@ -252,32 +735,33 @@ for(const contract of addContracts)test('Add '+contract.kind+' closed contract p
         run('label '+html,a=>a.querySelector('[data-testid$=".label"]').insertAdjacentHTML('beforeend',html));
       }
       run('expanded editor',a=>a.setAttribute('aria-expanded','true'));
-      run('extra empty sibling',a=>a.firstElementChild.append(document.createElement('div')));
+      run('extra empty sibling',a=>a.firstElementChild.append(document.createElement('div')),true);
       run('extra content sibling',a=>a.firstElementChild.insertAdjacentHTML('beforeend','<div>Retained content</div>'));
-      run('extra empty wrapper',(_a,tags,value)=>{const parent=value.parentElement,div=document.createElement('div');value.replaceWith(div);div.append(value);});
-      run('removed value wrapper',a=>{const value=a.querySelector('[data-testid$=".value-container"]');value.replaceWith(...value.childNodes);});
+      run('extra empty wrapper',(_a,tags,value)=>{const parent=value.parentElement,div=document.createElement('div');value.replaceWith(div);div.append(value);},true);
+      run('removed value wrapper',a=>{const value=a.querySelector('[data-testid$=".value-container"]');value.replaceWith(...value.childNodes);},contract.kind==='rich');
       run('duplicate field identity',a=>a.parentElement.after(a.parentElement.cloneNode(true)));
-      run('duplicate canonical label',a=>a.after(a.querySelector('[data-testid$=".label"]').cloneNode(true)));
+      run('duplicate canonical label',a=>a.after(a.querySelector('[data-testid$=".label"]').cloneNode(true)),true);
       for(const tag of ['div','span','section'])run('non-native label replacement '+tag,a=>{
         const label=a.querySelector('[data-testid$=".label"]'),replacement=document.createElement(tag);
         for(const attr of label.attributes)replacement.setAttribute(attr.name,attr.value);
         replacement.append(...label.childNodes);label.replaceWith(replacement);
-      });
-      run('duplicate canonical tags',a=>a.after(a.querySelector('[data-testid$=".tag-group"]').cloneNode(true)));
-      run('extra id on anonymous wrapper',a=>a.firstElementChild.id='synthetic-replacement');
-      run('icon descendant ARIA content',a=>a.querySelector('svg path').setAttribute('aria-label','Saved icon content'));
+      },true);
+      run('duplicate canonical tags',a=>a.after(a.querySelector('[data-testid$=".tag-group"]').cloneNode(true)),true);
+      run('extra id on anonymous wrapper',a=>a.firstElementChild.id='synthetic-replacement',true);
+      run('icon descendant ARIA content',a=>a.querySelector('svg path').setAttribute('aria-label','Saved icon content'),true);
       for(const value of ['0','false'])run('native button value '+value,a=>a.querySelector('button').value=value);
       if(contract.kind==='number')run('native drag button value',a=>a.querySelector('[data-testid$="pinned-reorder-drag-handle"]').value='0');
       for(const selector of ['[data-testid$=".label"] > span',...(contract.kind==='rich'?['[data-testid$=".tag-group"] > div:first-child']:[]),...(contract.kind==='number'?['[data-testid$=".trailing-actions"]','[data-testid$="pinned-reorder-drag-handle"]']:[])]){
-        for(const html of ['Retained decoration','<span aria-label="Saved decoration"></span>','<span aria-valuenow="0"></span>','<input value="false">','<div role="future-widget"></div>','<img alt="Synthetic media">'])run('decorated '+selector+' '+html,a=>a.querySelector(selector).insertAdjacentHTML('beforeend',html));
+        for(const html of ['Retained decoration','<span aria-label="Saved decoration"></span>','<span aria-valuenow="0"></span>','<input value="false">','<div role="future-widget"></div>','<img alt="Synthetic media">'])run('decorated '+selector+' '+html,a=>a.querySelector(selector).insertAdjacentHTML('beforeend',html),html==='<span aria-label="Saved decoration"></span>' || html==='Retained decoration' && selector==='[data-testid$=".label"] > span');
       }
       if(contract.kind==='number'){
         run('unexpected drag text',a=>a.querySelector('[data-testid$="pinned-reorder-drag-handle"] > span > span:last-child').firstChild.data='A saved action');
-        run('trailing action outside row',a=>a.append(a.querySelector('[data-testid$=".trailing-actions"]')));
+        run('trailing action outside row',a=>a.append(a.querySelector('[data-testid$=".trailing-actions"]')),true);
       }
       return out;
     },{html:addMarkup(contract.kind),contract});
-    for(const result of results)assert.deepEqual(result,{name:result.name,empty:false,automatic:false,conditional:false},result.name);
+    if(process.env.TRIM_CLASSIFIER_EVIDENCE)fs.appendFileSync(process.env.TRIM_CLASSIFIER_EVIDENCE,JSON.stringify({kind:contract.kind,cases:results.map(({name,expected})=>({name,expectedEmpty:expected}))})+'\n');
+    for(const result of results)assert.deepEqual(result,{name:result.name,expected:result.expected,empty:result.expected,automatic:result.expected,conditional:result.expected},result.name);
     // Blank active native controls remain visible, including inside the label.
     await page.setContent(addMarkup(contract.kind));
     await page.evaluate(base=>{const input=document.createElement('input');document.querySelector('[data-testid="'+base+'.label"]').append(input);input.focus();},contract.base);
@@ -311,7 +795,7 @@ for(const contract of addContracts)for(const automatic of [true,false])test('Add
     assert.equal(await page.evaluate(()=>testSite.profiles.custom.rules.length),automatic?0:1);
   }finally{await page.close();}
 });
-for(const contract of addContracts)for(const automatic of [true,false])for(const attribute of ['aria-hidden','type',...(contract.kind==='number'?['aria-live']:[])])test('Add '+contract.kind+' required '+attribute+' attribute-only invalidation and restoration in '+(automatic?'automatic Compact':'conditional Custom'),async()=>{
+for(const contract of addContracts)for(const automatic of [true,false])for(const attribute of ['aria-hidden','type',...(contract.kind==='number'?['aria-live']:[])])test('Add '+contract.kind+' '+attribute+' value-proof or cosmetic attribute-only reconciliation in '+(automatic?'automatic Compact':'conditional Custom'),async()=>{
   const page=await fixture();
   try {
     await page.setContent(addMarkup(contract.kind));
@@ -327,9 +811,9 @@ for(const contract of addContracts)for(const automatic of [true,false])for(const
     }
     async function attributeOnly(value){await page.evaluate(({selector,attribute,value})=>{const node=document.querySelector(selector);if(value===null)node.removeAttribute(attribute);else node.setAttribute(attribute,value);},{selector,attribute,value});}
     await settled(true);
-    await attributeOnly(attribute==='aria-hidden'?'false':attribute==='type'?'submit':'off');await settled(false);
+    await attributeOnly(attribute==='aria-hidden'?'false':attribute==='type'?'submit':'off');await page.waitForTimeout(80);await settled(attribute!=='type');
     await attributeOnly(original);await settled(true);
-    await attributeOnly(null);await settled(false);
+    await attributeOnly(null);await page.waitForTimeout(80);await settled(attribute!=='type');
     await attributeOnly(original);await settled(true);
     assert.equal(await page.locator('main > p').isVisible(),true);
     // No context/state request, forced refresh or input/change event after boot.
@@ -346,19 +830,19 @@ for(const contract of addContracts)for(const automatic of [true,false])test('Add
     },contract.base);
     await contentFixture(page,automatic?[]:[rule]);
     if(automatic)assert.equal((await page.evaluate(()=>testSend('JIRA_TRIM_SET_MODE','compact'))).ok,true);
-    const proofs=await page.evaluate(()=>proofNodes.flatMap((node,index)=>['data-testid','role','aria-expanded','aria-label','data-component-selector','data-read-view-fit-container-width'].filter(attribute=>node.hasAttribute(attribute)).map(attribute=>({index,attribute,original:node.getAttribute(attribute)}))));
+    const proofs=await page.evaluate(kind=>proofNodes.flatMap((node,index)=>['data-testid','role','aria-expanded','aria-label','data-component-selector','data-read-view-fit-container-width'].filter(attribute=>node.hasAttribute(attribute)).map(attribute=>{const id=node.getAttribute('data-testid')||'';return {index,attribute,original:node.getAttribute(attribute),cosmetic:attribute==='data-testid' && (id.startsWith('issue.views.field.rich-text.') || kind==='rich' && id.endsWith('.value-container')),missingCosmetic:attribute==='role' && node!==proofAnchor && node.tagName!=='FORM' && !node.hasAttribute('data-read-view-fit-container-width') && node.getAttribute('data-testid')!=='issue-field-inline-edit-read-view-container.ui.container'};})),contract.kind);
     async function settled(hidden){await page.waitForFunction(hidden=>proofAnchor.hasAttribute('data-jira-trim-hidden')===hidden && (proofAnchor.getClientRects().length===0)===hidden,hidden,{timeout:2000});}
     async function attributeOnly(index,attribute,value){await page.evaluate(({index,attribute,value})=>{const node=proofNodes[index];if(value===null)node.removeAttribute(attribute);else node.setAttribute(attribute,value);},{index,attribute,value});}
     await settled(true);
-    for(const {index,attribute,original} of proofs){
-      await attributeOnly(index,attribute,attribute==='role'?'future-widget':'synthetic.unknown');await settled(false);
+    for(const {index,attribute,original,cosmetic,missingCosmetic} of proofs){
+      await attributeOnly(index,attribute,attribute==='role'?'future-widget':'synthetic.unknown');await page.waitForTimeout(50);await settled(cosmetic);
       await attributeOnly(index,attribute,original);await settled(true);
-      await attributeOnly(index,attribute,null);await settled(false);
+      await attributeOnly(index,attribute,null);await page.waitForTimeout(50);await settled(cosmetic || missingCosmetic);
       await attributeOnly(index,attribute,original);await settled(true);
     }
-    await attributeOnly(1,'id','synthetic-unexpected-wrapper');await settled(false);
+    await attributeOnly(1,'id','synthetic-unexpected-wrapper');await page.waitForTimeout(50);await settled(true);
     await attributeOnly(1,'id',null);await settled(true);
-    await page.evaluate(()=>proofNodes.find(node=>node.tagName.toLowerCase()==='path').setAttribute('aria-label','Saved icon content'));await settled(false);
+    await page.evaluate(()=>proofNodes.find(node=>node.tagName.toLowerCase()==='path').setAttribute('aria-label','Saved icon content'));await page.waitForTimeout(50);await settled(true);
     await page.evaluate(()=>proofNodes.find(node=>node.tagName.toLowerCase()==='path').removeAttribute('aria-label'));await settled(true);
     const buttons=await page.evaluate(()=>proofNodes.flatMap((node,index)=>node.tagName==='BUTTON'?[index]:[]));
     for(const index of buttons)for(const value of ['0','false']){
@@ -451,7 +935,7 @@ test('rich read-view recognition is closed and preserves real values and unknown
     const cases=[
       ['form only',richMarkup('<div><span></span></div>'),false],
       ['None only',richMarkup().replace(/<form.*?<\/form>/,''),false],
-      ['both removed',richMarkup('<div><span></span></div>').replace(/<form.*?<\/form>/,''),true],
+      ['both removed (unproven renderer)',richMarkup('<div><span></span></div>').replace(/<form.*?<\/form>/,''),false],
       ...['None','1','0','false'].map(value=>[value,richMarkup('<div><div data-testid="issue-internal-fields.text-area.text-content-area">'+value+'</div></div>'),false]),
       ['explicit value read view',richMarkup().replace('role="presentation" data-read-view-fit-container-width','data-testid="issue-internal-fields.text-area.text-content-area" role="presentation" data-read-view-fit-container-width'),false],
       ['explicit value wrapper around None',richMarkup('<div data-testid="issue-internal-fields.text-area.text-content-area"><span>None</span></div>'),false],

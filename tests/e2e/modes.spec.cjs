@@ -298,7 +298,7 @@ test('Add-placeholder contracts support saved conditional Custom rules and resto
 }));
 
 
-test('passive diagnostics covers 39 fields and downloads JSON without correcting live starvation',async({},testInfo)=>withModes(async({page,options,worker})=>{
+test('passive diagnostics exports 39 fields while bounded updates continue during unrelated churn',async({},testInfo)=>withModes(async({page,options,worker})=>{
  await loadPlaceholders(page);
  await page.evaluate(()=>{
   const source=document.querySelector('[data-testid="work-item-field.rich-text.customfield_40001.unpinned-field"]');
@@ -332,6 +332,7 @@ test('passive diagnostics covers 39 fields and downloads JSON without correcting
   document.querySelector('.rich-value span').firstChild.data='PRIVATE_DIAGNOSTIC_VALUE';
  });
  await page.waitForFunction(()=>diagnosticHeartbeatTicks>=50);
+ await expect(page.getByTestId(placeholderFields[0][0])).toBeVisible();
  await options.getByTestId('trim-diagnostics-stop').click();
  await expect(options.getByTestId('trim-diagnostics-status')).toContainText('ready');
  const downloaded=options.waitForEvent('download');await options.getByTestId('trim-diagnostics-download').click();
@@ -339,12 +340,12 @@ test('passive diagnostics covers 39 fields and downloads JSON without correcting
  const target=testInfo.outputPath('diagnostic-export.json');await download.saveAs(target);
  const json=await fs.readFile(target,'utf8'),report=JSON.parse(json);
  expect(report.fields).toHaveLength(39);expect(report.truncated.fields).toBe(false);
- expect(report.stats.applies).toBe(0);expect(report.stats.requests).toBeGreaterThan(20);expect(report.stats.resets).toBeGreaterThan(20);expect(report.stats.maxPendingAgeMs).toBeGreaterThan(300);
+ expect(report.stats.applies).toBe(1);expect(report.stats.requests).toBeGreaterThanOrEqual(1);expect(report.stats.resets).toBe(0);expect(report.stats.maxPendingAgeMs).toBeGreaterThan(0);
  expect(report.mutations.some(m=>m.inField)).toBe(true);expect(report.mutations.some(m=>!m.inField)).toBe(true);
- expect(report.build.manifestVersion).toBe('0.3.2');expect(Buffer.byteLength(json)).toBeLessThanOrEqual(131072);
+ expect(report.build.manifestVersion).toBe(JSON.parse(await fs.readFile(path.resolve('extension/manifest.json'),'utf8')).version);expect(Buffer.byteLength(json)).toBeLessThanOrEqual(131072);
  for(const forbidden of ['PRIVATE','customfield_','Synthetic deliverables','work-item-field.','http:','chrome-extension:','documentToken','recordingToken'])expect(json).not.toContain(forbidden);
- // The diagnostic operations must not force apply, even after stopping/exporting.
- await expect(page.getByTestId(placeholderFields[0][0])).toBeHidden();
+ // Exactly one real value mutation applied; diagnostic controls did not add work.
+ await expect(page.getByTestId(placeholderFields[0][0])).toBeVisible();
  expect(await worker.evaluate(()=>diagnosticControllerMessages)).toEqual(['JIRA_TRIM_DIAGNOSTICS_PROBE','JIRA_TRIM_DIAGNOSTICS_START','JIRA_TRIM_DIAGNOSTICS_STOP','JIRA_TRIM_DIAGNOSTICS_REPORT']);
  expect(await worker.evaluate(()=>chrome.storage.local.get(null))).toEqual(beforeStorage);
  await options.screenshot({path:testInfo.outputPath('diagnostics-download-ready.png'),fullPage:true});
@@ -396,4 +397,132 @@ for(const invalidation of ['navigation','close'])test('diagnostic old-target '+i
  const result=await downloaded;const report=JSON.parse(await fs.readFile(await result.path(),'utf8'));
  expect(report.schemaVersion).toBe(1);expect(report.state.allowed).toBe(true);
  expect(await worker.evaluate(b=>diagRace.discards.includes(b),ids.b)).toBe(false);
+}));
+
+
+async function loadValueMatrix(page){
+ const html=await fs.readFile(path.join(__dirname,'value-field-matrix.html'),'utf8');
+ const inventory=JSON.parse(await fs.readFile(path.join(__dirname,'value-field-matrix.json'),'utf8'));
+ await page.route(base+'/browse/MATRIX-1',route=>route.fulfill({contentType:'text/html',body:html}));
+ await page.goto(base+'/browse/MATRIX-1');await expect(page.getByRole('heading',{name:'SYNTHETIC DEMO',exact:true})).toBeVisible();
+ return inventory.fields;
+}
+const matrixVisibility=(page,fields)=>page.evaluate(fields=>fields.map(field=>{
+ const node=document.querySelector('[data-testid="'+field.syntheticid+'"]');
+ return {id:field.syntheticid,visible:!!node&&node.getClientRects().length>0};
+}),fields);
+test('independent full forty-field matrix hides 33 empties and retains six values plus unknown assignee',async({},testInfo)=>withModes(async({page,send,config})=>{
+ const fields=await loadValueMatrix(page);expect(fields).toHaveLength(40);
+ const expected=fields.map(field=>({id:field.syntheticid,visible:field.expected!=='empty'}));
+ await expect.poll(()=>matrixVisibility(page,fields)).toEqual(expected);
+ await expect(page.locator('[data-synthetic-neighbor]')).toHaveCount(40);
+ expect(await page.locator('[data-synthetic-neighbor]').evaluateAll(nodes=>nodes.every(node=>node.getClientRects().length>0))).toBe(true);
+ expect((await config()).sites[0].profiles).toEqual({compact:{rules:[]},custom:{rules:[]}});
+ await page.screenshot({path:testInfo.outputPath('full-matrix-compact.png'),fullPage:true});
+ for(const mode of ['custom','showAll']){
+  await send('JIRA_TRIM_SET_MODE',{mode});
+  await expect.poll(()=>matrixVisibility(page,fields)).toEqual(fields.map(field=>({id:field.syntheticid,visible:true})));
+ }
+ await page.screenshot({path:testInfo.outputPath('full-matrix-show-all.png'),fullPage:true});
+ await send('JIRA_TRIM_SET_MODE',{mode:'compact'});await expect.poll(()=>matrixVisibility(page,fields)).toEqual(expected);
+}));
+test('field-local engine restores values and empty remounts during uninterrupted outside churn',async()=>withModes(async({page,worker})=>{
+ const fields=await loadValueMatrix(page),target=fields[4],field=page.locator('main').getByTestId(target.syntheticid);
+ await expect(field).toBeHidden();
+ const tabId=await worker.evaluate(async url=>(await chrome.tabs.query({})).find(tab=>tab.url===url).id,base+'/browse/MATRIX-1');
+ await worker.evaluate(async tabId=>chrome.scripting.executeScript({target:{tabId},world:'ISOLATED',func:()=>{
+  window.engineCounts={total:0,ids:{}};
+  JiraTrimDOM.setDiagnosticClassification(node=>{engineCounts.total++;const id=node.getAttribute('data-testid');engineCounts.ids[id]=(engineCounts.ids[id]||0)+1;});
+ }}),tabId);
+ const counts=()=>worker.evaluate(async tabId=>(await chrome.scripting.executeScript({target:{tabId},world:'ISOLATED',func:()=>JSON.parse(JSON.stringify(engineCounts))}))[0].result,tabId);
+ const resetCounts=()=>worker.evaluate(async tabId=>chrome.scripting.executeScript({target:{tabId},world:'ISOLATED',func:()=>{engineCounts.total=0;engineCounts.ids={};}}),tabId);
+ await page.evaluate(()=>{
+  const beat=document.createElement('aside');document.body.append(beat);window.engineTicks=0;
+  window.engineBeat=setInterval(()=>beat.textContent=String(++engineTicks),15);
+ });
+ await page.waitForFunction(()=>engineTicks>=30);expect((await counts()).total).toBe(0);
+ await field.locator('[data-testid$=".value-container"]').evaluate(node=>{
+  const value=document.createElement('span');value.dataset.testid='synthetic-present-value';value.textContent='Synthetic saved value';node.append(value);
+ });
+ await expect(field).toBeVisible();expect(Object.keys((await counts()).ids)).toEqual([target.syntheticid]);
+ await field.getByTestId('synthetic-present-value').evaluate(node=>node.remove());await expect(field).toBeHidden();
+ // A label duplicate outside the field does not change its value or trigger classification.
+ await resetCounts();await field.locator('[data-testid$=".label"]').evaluate(node=>{const clone=node.cloneNode(true);clone.id='synthetic-duplicate-label';document.body.append(clone);});
+ const ticks=await page.evaluate(()=>engineTicks);await page.waitForFunction(t=>engineTicks>=t+20,ticks);
+ await expect(field).toBeHidden();expect((await counts()).total).toBe(0);
+ await page.locator('#synthetic-duplicate-label').evaluate(node=>node.remove());
+ // Actual same-identity field ambiguity still fails open and recovers after removal.
+ await field.evaluate(node=>{const clone=node.cloneNode(true);clone.id='synthetic-duplicate-field';for(const el of [clone,...clone.querySelectorAll('*')])el.removeAttribute('data-jira-trim-hidden');document.body.append(clone);});
+ await expect(field).toBeVisible();await page.locator('#synthetic-duplicate-field').evaluate(node=>node.remove());await expect(field).toBeHidden();
+ // A genuinely new empty wrapper is hidden before the outside heartbeat stops.
+ await field.evaluate(node=>{const clone=node.cloneNode(true);for(const el of [clone,...clone.querySelectorAll('*')])el.removeAttribute('data-jira-trim-hidden');node.replaceWith(clone);});
+ await expect(field).toBeHidden();
+ expect(await page.evaluate(()=>engineTicks)).toBeGreaterThan(ticks);
+ await page.evaluate(()=>clearInterval(engineBeat));
+}));
+
+
+async function loadAdversarialField(page,name,inner){
+ const id='work-item-field.text.'+name+'.unpinned-field',url=base+'/browse/'+name.toUpperCase()+'-1';
+ const html='<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SYNTHETIC DEMO</title></head><body><main><h1>SYNTHETIC DEMO</h1><section data-testid="'+id+'"><label data-testid="field.label">Synthetic safety field '+inner+'</label></section><p id="retained-safety-neighbor">Retained synthetic neighbor</p></main></body></html>';
+ await page.route(url,route=>route.fulfill({contentType:'text/html',body:html}));await page.goto(url);
+ await expect(page.getByRole('heading',{name:'SYNTHETIC DEMO',exact:true})).toBeVisible();return page.getByTestId(id);
+}
+test('native semantic values and unknown roles stay visible in Compact and saved conditional Custom',async()=>withModes(async({page,send,save,config})=>{
+ const field=await loadAdversarialField(page,'semantic','<input value="" role="combobox" aria-valuetext="Synthetic saved choice">');
+ await expect(field).toBeVisible();
+ await send('JIRA_TRIM_SET_MODE',{mode:'custom'});await send('JIRA_TRIM_EDIT');
+ await field.locator('label').click();await page.getByTestId('trim-only-empty').check();await page.getByTestId('trim-hide-block').click();await save();
+ const profiles=(await config()).sites[0].profiles;expect(profiles.compact.rules).toEqual([]);expect(profiles.custom.rules).toHaveLength(1);expect(profiles.custom.rules[0].condition).toBe('empty');
+ for(const mode of ['custom','compact']){
+  await send('JIRA_TRIM_SET_MODE',{mode});
+  await field.locator('input').evaluate(node=>{node.setAttribute('role','combobox');node.setAttribute('aria-valuetext','Synthetic saved choice');});
+  await expect(field).toBeVisible();
+  await field.locator('input').evaluate(node=>node.removeAttribute('aria-valuetext'));await expect(field).toBeVisible();
+  await field.locator('input').evaluate(node=>node.removeAttribute('role'));await expect(field).toBeHidden();
+  await field.locator('input').evaluate(node=>node.setAttribute('aria-valuenow','0'));await expect(field).toBeVisible();
+  await field.locator('input').evaluate(node=>node.removeAttribute('aria-valuenow'));await expect(field).toBeHidden();
+  await field.locator('input').evaluate(node=>node.setAttribute('aria-valuetext','Synthetic saved choice'));await expect(field).toBeVisible();
+ }
+ await expect(page.locator('#retained-safety-neighbor')).toBeVisible();
+}));
+test('href-only value changes restore a field before outside churn stops in Compact and conditional Custom',async()=>withModes(async({page,send,save,config})=>{
+ const field=await loadAdversarialField(page,'link','<a><svg viewBox="0 0 16 16" role="presentation"><path d="M0 0h1v1H0z"></path></svg></a>');
+ await expect(field).toBeHidden();
+ await page.evaluate(()=>{const beat=document.createElement('aside');document.body.append(beat);window.linkTicks=0;window.linkBeat=setInterval(()=>beat.textContent=String(++linkTicks),15);});
+ const cycle=async()=>{
+  const before=await page.evaluate(()=>linkTicks);
+  await field.locator('a').evaluate(node=>node.setAttribute('href','https://example.invalid/synthetic-target'));
+  await expect(field).toBeVisible();
+  const visibleAt=await page.evaluate(()=>linkTicks);await page.waitForFunction(t=>linkTicks>=t+20,visibleAt);await expect(field).toBeVisible();
+  await field.locator('a').evaluate(node=>node.removeAttribute('href'));await expect(field).toBeHidden();
+  expect(await page.evaluate(()=>linkTicks)).toBeGreaterThan(before);
+ };
+ await cycle();
+ await send('JIRA_TRIM_SET_MODE',{mode:'custom'});await send('JIRA_TRIM_EDIT');
+ await field.locator('label').click();await page.getByTestId('trim-only-empty').check();await page.getByTestId('trim-hide-block').click();await save();
+ expect((await config()).sites[0].profiles.custom.rules[0].condition).toBe('empty');await expect(field).toBeHidden();
+ await cycle();await expect(page.locator('#retained-safety-neighbor')).toBeVisible();await page.evaluate(()=>clearInterval(linkBeat));
+}));
+
+
+for(const [kind,target,attribute,value] of [
+ ['optionselected','option','aria-selected','true'],
+ ['optiontext','option','aria-valuetext','Synthetic saved choice'],
+ ['optionzero','option','aria-valuenow','0'],
+ ['optionwidget','option','role','future-widget'],
+ ['groupwidget','optgroup','role','future-widget'],
+])test('native SELECT descendant '+kind+' remains visible in Compact and conditional Custom',async()=>withModes(async({page,send,save,config})=>{
+ const option='<option value="" selected'+(target==='option'?' '+attribute+'="'+value+'"':'')+'>Synthetic placeholder</option>';
+ const inner='<select>'+(target==='optgroup'?'<optgroup label="Synthetic group" '+attribute+'="'+value+'">'+option+'</optgroup>':option)+'</select>';
+ const field=await loadAdversarialField(page,kind,inner);await expect(field).toBeVisible();
+ await send('JIRA_TRIM_SET_MODE',{mode:'custom'});await send('JIRA_TRIM_EDIT');
+ await field.locator('label').click({position:{x:4,y:4}});await page.getByTestId('trim-only-empty').check();await page.getByTestId('trim-hide-block').click();await save();
+ expect((await config()).sites[0].profiles.custom.rules[0].condition).toBe('empty');
+ for(const mode of ['custom','compact']){
+  await send('JIRA_TRIM_SET_MODE',{mode});await expect(field).toBeVisible();
+  await field.locator(target).evaluate((node,attribute)=>node.removeAttribute(attribute),attribute);await expect(field).toBeHidden();
+  await field.locator(target).evaluate((node,{attribute,value})=>node.setAttribute(attribute,value),{attribute,value});await expect(field).toBeVisible();
+ }
+ await expect(page.locator('#retained-safety-neighbor')).toBeVisible();
 }));
