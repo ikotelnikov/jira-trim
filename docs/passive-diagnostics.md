@@ -1,4 +1,6 @@
-# Passive Compact diagnostics — approved diagnostic-only build
+# Passive Compact diagnostics — original 0.3.2 contract
+
+> Historical diagnostic-only acceptance below applies to release 0.3.2. The approved [0.4.0 engine rework](value-focused-engine.md) supersedes its unchanged-engine/starvation requirements, not recorder passivity, privacy or authorization. In 0.4.0 normal field updates continue while recording: requests count relevant scheduling requests, coalescing never resets a deadline (`resets` stays zero), and conservative detector outcomes remain `unknown` rather than verified filled.
 
 ## Goal and scope
 The user chose **Create a diagnostic-only build first**, not the proposed Compact engine rewrite. Deliver an opt-in recorder to capture the live failure without changing the existing classifier, its 60 ms trailing debounce, hide/apply decisions, modes, saved rules or permissions. This build is not a Compact fix.

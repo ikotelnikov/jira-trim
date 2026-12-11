@@ -14,9 +14,17 @@ Version 0.3 upgrades configuration to v2 once. Existing sites, permissions, rule
 
 No npm install or build is needed to use the extension. It is not published to the Chrome Web Store.
 
-## Diagnostic-only build (0.3.2)
+## Value-focused Compact (0.4.0)
 
-**This build does not fix Compact.** Its classifier and scheduling behavior remain unchanged so the live failure can be recorded. Recording is off by default, local and in memory only; there are no new permissions, storage writes or telemetry.
+Compact now separates field values from labels, hover controls and spacing wrappers. Recognized empty read views hide; populated or unknown renderers stay visible. This includes the observed user-pinned Sprint variant, and preserves zero, actual saved placeholder words, templates, media and active editing.
+
+Ordinary changes reconcile affected fields with a non-resetting 60 ms scheduling deadline, instead of waiting indefinitely for a quiet page. Unrelated page activity does not trigger a new full-field classification pass. Browser main-thread blocking can still delay execution. Existing manual rules, both profiles, permissions and storage schema are unchanged.
+
+The independent synthetic 40-field regression matrix covers 33 proven empty fields, six populated fields and one conservatively visible unknown. It preserves sanitized native renderer structures; this is not authenticated live Jira acceptance. See [the engine contract](docs/value-focused-engine.md).
+
+## Local diagnostics
+
+The recorder introduced by diagnostic-only release 0.3.2 remains available. Recording is off by default, local and in memory only; there are no new permissions, storage writes or telemetry. Recording controls remain passive; normal engine updates now continue during recording.
 
 1. After updating in place, reload the extension **and** Jira tab.
 2. Open the extension's **Options/Settings directly** from Chrome's extension management or its icon's context menu. Do not open the normal popup during recording: that popup can force an apply and mask the scheduling defect.
@@ -45,7 +53,7 @@ Open an approved issue and select **Configure current mode**. The bottom toolbar
 - Compact and Custom keep **separate drafts**. Mode changes through the toolbar, popup or shortcut preserve both drafts. Configure focuses an already open editor instead of canceling it.
 - **Done** saves both lists atomically. **Cancel** discards both drafts, keeping the chosen display mode. **Ctrl+Z / Cmd+Z** undoes draft edits across the lists, not mode switches; native text Undo remains untouched.
 - **Show all** cannot edit a list, but its pointer picker stays active. To configure an auto-hidden field by mouse: choose Show all, select the field, then choose Compact or Custom. The selected safe target carries over.
-- **Hide when empty** remains available on individual field rules. Recognized Jira rich-text presentation forms and their `None` placeholder are handled. Version 0.3.1 also recognizes the supplied rich-text `Add text`, Due date `Add due date`, and number `Add number` read views, including the proven pinned-number reorder control. These are structural contracts, not global text rules; typed placeholder words, zero, false, native values and media are not discarded as blank.
+- **Hide when empty** remains available on individual field rules. Recognized empty rich-text, user, labels, date/custom date, number, single/cascading-select, parent, fix-version, time-tracking and Sprint read views use bounded value/renderer evidence. These are structural contracts, not global text rules; typed placeholder words, zero, false, native values and media are not discarded as blank. Unknown content stays visible.
 - Removing or disabling a Compact manual rule does **not** override automatic hiding of an empty field. Choose Custom or Show all to see it; there is no implicit always-show exception.
 - Local name search lists mounted recognized fields/Automation, including duplicate names as separate identities. It does not interpret unrestricted natural-language requests.
 - Stale saves/settings changes reject visibly instead of merging deleted rules or overwriting another tab's changes. Reopen/retry against fresh settings.
@@ -78,7 +86,7 @@ Rules, site scopes and labels stay in `chrome.storage.local`; there is no Jira A
 - Unique stable test IDs/IDs are preferred. Unsafe/ambiguous targets fail open. Anonymous button-group rules are bounded to 2–6 members, six ancestor edges/member and 80 elements; shape/member drift invalidates them.
 - Empty detection is conservative and restricted to recognized Jira fields. Unknown custom widget/placeholder structures may stay visible rather than risk hiding data. No global rule interprets every word `None` as blank.
 - Cross-origin iframe interiors and closed shadow roots are not traversed. Jira updates can change identities/structure; recreate stale rules where needed.
-- Delayed mounts are handled with debounce. Completely flicker-free first paint is not guaranteed.
+- Delayed mounts are handled with bounded coalescing; later mutations do not restart the queued deadline. Completely flicker-free first paint is not guaranteed.
 
 ## Development
 
@@ -93,6 +101,6 @@ npm run test:native
 npm run package
 ```
 
-Browser commands accept `CHROMIUM_PATH=/absolute/path/to/chrome`. Native testing requires Linux, Python 3, Xvfb and libXtst; run it through `npm run test:native` to get an isolated display. CI pins a Playwright-supported Ubuntu runner and installs those test-only OS dependencies. ZIP packaging uses Python 3's standard library and writes `dist/jira-trim-0.3.2.zip`.
+Browser commands accept `CHROMIUM_PATH=/absolute/path/to/chrome`. Native testing requires Linux, Python 3, Xvfb and libXtst; run it through `npm run test:native` to get an isolated display. CI pins a Playwright-supported Ubuntu runner and installs those test-only OS dependencies. ZIP packaging uses Python 3's standard library and writes `dist/jira-trim-0.4.0.zip`.
 
 See [architecture](docs/architecture.md), [mode protocol](docs/mode-protocol.md), [approved requirements](docs/modes-and-jira-contracts.md) and [contribution guidance](CONTRIBUTING.md). Jira Trim is independent and is not affiliated with or endorsed by Atlassian.

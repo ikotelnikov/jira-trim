@@ -9,9 +9,28 @@
   const documentToken=Array.from(crypto.getRandomValues(new Uint8Array(16)),byte=>byte.toString(16).padStart(2,'0')).join('');
   const style=document.createElement('style'); style.id='jira-trim-style';
   style.textContent='['+MARK+']{display:none!important}';
-  let site=null, editor=null, observer=null, timer=null, refreshSequence=0;
+  let site=null, editor=null, observer=null, timer=null, queuedAt=null, refreshSequence=0, contextUrl=null;
   let lastUrl=location.href, hidden=new Set(), activeMode='compact', navigationEpoch=0, revision=0;
   let actions=Promise.resolve(), latestRefresh=Promise.resolve();
+  // Ordinary updates classify only dirty anchors. Cached automatic targets are
+  // always unioned with freshly resolved manual rules, never used as stickiness.
+  const fields=new Map(), identities=new Map(), dirtyFields=new Set(), automaticTargets=new Map();
+  const MAX_UPDATE_WAIT_MS=60; // Non-resetting engine deadline, not a real-time guarantee.
+  function dirtyIdentity(id){for(const anchor of identities.get(id)||[])dirtyFields.add(anchor);}
+  function trackField(anchor) {
+    const previous=fields.get(anchor),id=anchor.isConnected && DOM.isField(anchor)?anchor.getAttribute('data-testid'):null;
+    if(previous===id)return;
+    if(previous!==undefined){const peers=identities.get(previous);peers.delete(anchor);if(!peers.size)identities.delete(previous);fields.delete(anchor);dirtyIdentity(previous);}
+    if(id!==null){fields.set(anchor,id);if(!identities.has(id))identities.set(id,new Set());identities.get(id).add(anchor);dirtyIdentity(id);}
+    dirtyFields.add(anchor);
+  }
+  function discoverFields(root) {
+    if(root.nodeType!==1)return;
+    if(DOM.isField(root) || fields.has(root)){trackField(root);dirtyFields.add(root);}
+    for(const node of root.querySelectorAll('[data-testid]'))if(DOM.isField(node) || fields.has(node)){trackField(node);dirtyFields.add(node);}
+  }
+  function resetFields() {fields.clear();identities.clear();dirtyFields.clear();automaticTargets.clear();}
+  function cancelUpdate(){clearTimeout(timer);timer=null;queuedAt=null;dirtyFields.clear();}
   // Passive, opt-in telemetry stays in this isolated world. No idle buffers,
   // observers or timers; read/start/stop never enter the engine's action queue.
   let diagnostics=null, diagnosticResult=null, diagnosticIdentity=null;
@@ -21,7 +40,7 @@
     diagnosticDiscard();
     const started=performance.now(),url=location.href,ids=new Map(),classified=new WeakMap(),lastSnapshots=new Map();
     const data={generations:{controller:diagnosticGeneration,core:Core.diagnosticGeneration,dom:DOM.diagnosticGeneration},elapsedMs:0,reason:'recording',state:{},stats:{requests:0,resets:0,applies:0,totalApplyMs:0,maxApplyMs:0,maxPendingAgeMs:0},fields:[],events:[],mutations:[],truncated:{}};
-    let pendingSince=null,sampler=null,deadline=null,active=true,classificationCount=0;
+    let pendingSince=queuedAt,sampler=null,deadline=null,active=true,classificationCount=0;
     const elapsed=()=>Math.min(30000,Math.max(0,performance.now()-started));
     const event=entry=>{if(data.events.length<400)data.events.push({t:elapsed(),...entry});else data.truncated.events=true;};
     const increment=(key)=>{data.stats[key]=Math.min(1e9,data.stats[key]+1);};
@@ -59,12 +78,14 @@
         let focusType='none';
         if(node.contains(focus))focusType=focus.matches('input')?'input':focus.matches('textarea')?'textarea':focus.matches('select')?'select':focus.matches('[contenteditable]:not([contenteditable="false"])')?'contenteditable':focus.matches('[role="textbox"]')?'textbox':focus.matches('button')?'button':'other';
         const bounds=node.getBoundingClientRect();
-        const entry={kind:'field',field:ids.get(key),duplicates:item.count,classification:classified.has(node)?(classified.get(node)?'empty':'filled'):'unknown',marked:node.hasAttribute(MARK),ancestorMarked,ancestorHidden,visible:bounds.height>0 && bounds.width>0 && getComputedStyle(node).visibility!=='hidden',height:bounds.height,focus:focusType};
+        const entry={kind:'field',field:ids.get(key),duplicates:item.count,classification:classified.get(node)||'unknown',marked:node.hasAttribute(MARK),ancestorMarked,ancestorHidden,visible:bounds.height>0 && bounds.width>0 && getComputedStyle(node).visibility!=='hidden',height:bounds.height,focus:focusType};
         const signature=JSON.stringify(entry);if(lastSnapshots.get(key)!==signature){event(entry);lastSnapshots.set(key,signature);}
       }
     }
     const recorder={
-      request(){increment('requests');if(pendingSince===null)pendingSince=performance.now();else increment('resets');pendingAge();},
+      // requests counts relevant engine requests; coalescing is not a reset.
+      // schema-v1 resets remains zero for this non-resetting scheduler.
+      request(since){increment('requests');if(pendingSince===null)pendingSince=since;pendingAge();},
       applyStart(){increment('applies');pendingAge();pendingSince=null;return performance.now();},
       applyEnd(start){const duration=performance.now()-start;data.stats.totalApplyMs+=duration;data.stats.maxApplyMs=Math.max(data.stats.maxApplyMs,duration);event({kind:'apply',durationMs:duration});},
       context(outcome){event({kind:'context',outcome});},
@@ -86,9 +107,12 @@
       }
     };
     diagnostics=recorder;diagnosticIdentity={url,target:target(),recordingToken:Array.from(crypto.getRandomValues(new Uint8Array(16)),byte=>byte.toString(16).padStart(2,'0')).join('')};
-    DOM.setDiagnosticClassification((node,result)=>{
-      if(classified.has(node))classified.set(node,result);
-      else if(classificationCount<128){classified.set(node,result);classificationCount++;}
+    DOM.setDiagnosticClassification((node,result,info)=>{
+      // Only fixed enums cross into telemetry. A legacy false is not proof of
+      // population; unknown widgets/editors must remain explicitly unknown.
+      const classification=info?.state==='present'?'filled':info?.state==='empty' || result?'empty':'unknown';
+      if(classified.has(node))classified.set(node,classification);
+      else if(classificationCount<128){classified.set(node,classification);classificationCount++;}
       else data.truncated.fields=true;
     });
     sample();sampler=setInterval(sample,250);deadline=setTimeout(()=>recorder.finish('duration'),30000);
@@ -131,18 +155,28 @@
     hidden.clear();
     document.querySelectorAll('['+MARK+']').forEach(node=>node.removeAttribute(MARK));
   }
-  function apply() {
+  function apply(full=true) {
     if(!document.documentElement) return;
+    if(full){cancelUpdate();resetFields();discoverFields(document.documentElement);}
+    const batch=Array.from(dirtyFields);dirtyFields.clear();
     const diagnosticApply=diagnostics,diagnosticApplyStart=diagnosticApply?.applyStart();
     if(!style.isConnected && site) document.documentElement.append(style);
     const next=new Set();
     if(site && Core.matchesSite(site,location.href) && activeMode!=='showAll') {
       const profiles=editor?.profiles || site.profiles;
       for(const rule of profiles[activeMode].rules.filter(rule=>rule.enabled))for(const node of DOM.resolveRule(rule))next.add(node);
-      if(activeMode==='compact')for(const node of DOM.emptyFieldTargets())next.add(node);
+      if(activeMode==='compact') {
+        for(const anchor of batch)automaticTargets.delete(anchor);
+        const anchors=batch.filter(anchor=>fields.has(anchor) && anchor.isConnected);
+        // The iterable API reconciles just this batch, retaining actual identity
+        // collision and wrapper safety checks in the shared DOM policy.
+        const targets=DOM.emptyFieldTargets(anchors);
+        for(const anchor of anchors){const target=targets.find(node=>node===anchor || node.contains(anchor));if(target)automaticTargets.set(anchor,target);}
+        for(const [anchor,node] of automaticTargets)if(anchor.isConnected && node.isConnected)next.add(node);else automaticTargets.delete(anchor);
+      }
     }
     for(const node of hidden) if(!next.has(node)) node.removeAttribute(MARK);
-    document.querySelectorAll('['+MARK+']').forEach(node=>{if(!next.has(node)) node.removeAttribute(MARK);});
+    if(full)document.querySelectorAll('['+MARK+']').forEach(node=>{if(!next.has(node))node.removeAttribute(MARK);});
     for(const node of next) if(!node.hasAttribute(MARK)) node.setAttribute(MARK,'');
     hidden=next;
     diagnosticApply?.applyEnd(diagnosticApplyStart);
@@ -152,25 +186,58 @@
     if(activeMode!==mode){activeMode=mode;editor?.setMode(mode);apply();changed();}
   }
   function scheduleApply() {
-    if(!site)return;
-    diagnostics?.request();
-    clearTimeout(timer);
-    timer=setTimeout(()=>{if(location.href!==lastUrl) urlChanged();else {apply();editor?.ensureMounted();}},60);
+    if(!site || location.href===lastUrl && contextUrl!==lastUrl)return;
+    if(timer===null)queuedAt=performance.now();
+    diagnostics?.request(queuedAt);
+    // A queued batch owns its deadline: later requests coalesce, never defer it.
+    if(timer!==null)return;
+    timer=setTimeout(()=>{timer=null;queuedAt=null;if(location.href!==lastUrl) urlChanged();else if(site && contextUrl===lastUrl){apply(false);editor?.ensureMounted();}},MAX_UPDATE_WAIT_MS);
   }
   for(const name of ['input','change','focusin','focusout'])document.addEventListener(name,event=>{
-    if(DOM.field(event.target))scheduleApply();
+    const anchor=DOM.field(event.target);
+    if(anchor){if(DOM.isField(anchor)){trackField(anchor);dirtyFields.add(anchor);}scheduleApply();}
   },true);
   function observe() {
     if(observer) return;
     observer=new MutationObserver(records=>{
       diagnostics?.mutations(records);
-      if(!records.some(record=>record.type==='attributes' || record.type==='characterData' || Array.from(record.addedNodes).some(node=>node!==style && node.id!=='jira-trim-root') || Array.from(record.removedNodes).some(node=>node===style||node.id==='jira-trim-root'||node.nodeType===1||node.nodeType===3))) return;
-      scheduleApply();
+      let relevant=false;
+      for(const record of records) {
+        const node=record.target.nodeType===1?record.target:record.target.parentElement;
+        if(!node || node===style || node.closest('#jira-trim-root'))continue;
+        const anchor=DOM.field(node);
+        if(anchor){if(DOM.isField(anchor)){trackField(anchor);dirtyFields.add(anchor);}relevant=true;}
+        if(record.type==='attributes' && record.attributeName==='data-testid') {
+          if(fields.has(node) || DOM.isField(node)){trackField(node);relevant=true;}
+        }
+        // The spacing parent is part of an automatic target's proof, even when
+        // the changed node is outside the value/field subtree.
+        if(record.type!=='childList')for(const field of fields.keys())if(field.parentElement===node || record.type==='attributes' && ['id','role'].includes(record.attributeName) && node.contains(field)){dirtyFields.add(field);relevant=true;}
+        if(record.type==='childList') {
+          // Removed/moved anchors are pruned from the index, not rediscovered by
+          // a page-wide selector. Added subtrees alone need identity discovery.
+          if(record.removedNodes.length)for(const field of fields.keys())if(!field.isConnected){trackField(field);relevant=true;}
+          for(const added of record.addedNodes)if(added.nodeType===1 && added!==style && added.id!=='jira-trim-root'){
+            discoverFields(added);
+            // Host cloneNode copies our marker too. Adopt only marks in the
+            // added subtree so reconciliation can remove inherited hiding.
+            if(added.hasAttribute(MARK)){hidden.add(added);relevant=true;}
+            for(const marked of added.querySelectorAll('['+MARK+']')){hidden.add(marked);relevant=true;}
+          }
+          // A direct parent change can invalidate a previously safe wrapper.
+          for(const field of fields.keys())if(field.parentElement===node){dirtyFields.add(field);relevant=true;}
+          if(!style.isConnected || editor && !document.getElementById('jira-trim-root'))relevant=true;
+        }
+        // Manual locators/boundaries/conditional rules can depend on surrounding
+        // structure. Resolve them afresh without reclassifying the auto cache.
+        if((editor?.profiles || site?.profiles)?.[activeMode]?.rules.some(rule=>rule.enabled))relevant=true;
+      }
+      if(relevant || dirtyFields.size)scheduleApply();
     });
-    observer.observe(document,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['data-testid','id','value','checked','selected','contenteditable','role','aria-expanded','data-read-view-fit-container-width','data-component-selector','aria-label','aria-valuenow','aria-valuetext','aria-selected','aria-hidden','aria-live','type']});
+    observer.observe(document,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['data-testid','id','class','style','value','checked','selected','href','multiple','contenteditable','role','aria-expanded','data-read-view-fit-container-width','data-component-selector','aria-label','aria-valuenow','aria-valuetext','aria-selected','aria-hidden','aria-live','type']});
   }
   function closeEditor() {if(editor) {editor.destroy();editor=null;changed();}}
-  function deactivate(){diagnosticDiscard();closeEditor();site=null;restore();observer?.disconnect();observer=null;style.remove();}
+  function deactivate(){cancelUpdate();resetFields();diagnosticDiscard();closeEditor();site=null;contextUrl=null;restore();observer?.disconnect();observer=null;style.remove();}
   function refresh() {
     const sequence=++refreshSequence,requestedUrl=location.href,epoch=navigationEpoch;
     const run=async()=>{try {
@@ -182,7 +249,7 @@
       const different=JSON.stringify(next)!==JSON.stringify(site),newIdentity=next?.id!==site?.id;
       if(editor && different)closeEditor();
       if(newIdentity)activeMode='compact';
-      site=next;
+      site=next;contextUrl=next?requestedUrl:null;
       if(!site)deactivate();else {observe();apply();}
       if(different)changed();
     } catch {
@@ -195,7 +262,7 @@
   }
   function urlChanged() {
     if(location.href===lastUrl) return;
-    diagnosticDiscard();
+    cancelUpdate();resetFields();contextUrl=null;diagnosticDiscard();
     const previous=lastUrl;lastUrl=location.href;navigationEpoch++;closeEditor();restore();
     if(pageKey(previous)!==pageKey(lastUrl))activeMode='compact';
     changed();return refresh();

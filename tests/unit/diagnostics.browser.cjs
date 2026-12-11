@@ -25,20 +25,21 @@ test('real unpacked Settings Start/Stop/Download uses only passive controller me
 });
 test.before(async()=>{browser=await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_PATH,args:['--no-sandbox']});});
 test.after(async()=>browser?.close());
-async function fixture(body){
+async function fixture(body,{controlled=false}={}){
   const page=await browser.newPage();await page.route('https://jira.example/**',route=>route.fulfill({contentType:'text/html',body:'<!doctype html>'+body}));await page.goto('https://jira.example/browse/PRIVATE_URL-1');
-  await page.evaluate(()=>{
+  await page.evaluate(controlled=>{
     window.sent=[];window.listeners=[];window.diagTimers=new Set();window.diagTimerCalls=[];
     const interval=window.setInterval,timeout=window.setTimeout,clearI=window.clearInterval,clearT=window.clearTimeout;
     window.setInterval=(fn,ms,...args)=>{const id=interval(fn,ms,...args);if(ms===250){diagTimers.add(id);diagTimerCalls.push(ms);window.sampleDiagnostic=fn;}return id;};
-    window.setTimeout=(fn,ms,...args)=>{const id=timeout(fn,ms,...args);if(ms===30000){diagTimers.add(id);diagTimerCalls.push(ms);window.expireDiagnostic=fn;}return id;};
-    window.clearInterval=id=>{diagTimers.delete(id);clearI(id);};window.clearTimeout=id=>{diagTimers.delete(id);clearT(id);};
+    window.engineJobs=new Map();let sequence=100000;
+    window.setTimeout=(fn,ms,...args)=>{if(controlled && ms===60){const id=++sequence;engineJobs.set(id,()=>fn(...args));return id;}const id=timeout(fn,ms,...args);if(ms===30000){diagTimers.add(id);diagTimerCalls.push(ms);window.expireDiagnostic=fn;}return id;};
+    window.clearInterval=id=>{diagTimers.delete(id);clearI(id);};window.clearTimeout=id=>{diagTimers.delete(id);if(!engineJobs.delete(id))clearT(id);};
     window.site={id:'PRIVATE_CONFIG',baseUrl:location.origin,scope:'issues',enabled:true,profiles:{compact:{rules:[]},custom:{rules:[]}}};
     window.chrome={runtime:{id:'probe',getURL:p=>'chrome-extension://probe/'+p,getManifest:()=>({version:'0.3.2'}),onMessage:{addListener:fn=>listeners.push(fn)},sendMessage:async m=>{sent.push(m.type);return {ok:true,protocolVersion:2,configVersion:2,site:structuredClone(site)};}}};
     window.deliver=payload=>new Promise(resolve=>{const accepted=listeners[0]({protocolVersion:2,...payload},{id:'probe',url:'chrome-extension://probe/background.js'},resolve);if(!accepted)resolve({ok:false,unhandled:true});});
     window.startDiagnostic=async()=>{const probe=await deliver({type:'JIRA_TRIM_DIAGNOSTICS_PROBE'});window.diagTarget=probe.target;const started=await deliver({type:'JIRA_TRIM_DIAGNOSTICS_START',expectedTarget:probe.target,expectedUrl:location.href});window.recordingToken=started.recordingToken;return started;};
     window.readDiagnostic=type=>deliver({type:'JIRA_TRIM_DIAGNOSTICS_'+type,expectedTarget:diagTarget,recordingToken});
-  });
+  },controlled);
   for(const name of ['core.js','dom.js','editor.js','content.js'])await page.addScriptTag({path:path.join(ext,name)});
   await page.evaluate(()=>__jiraTrimController.refresh());return page;
 }
@@ -56,31 +57,61 @@ test('idle diagnostics have no timers; passive start/read/stop never refresh, ap
     assert.equal(await page.evaluate(()=>diagTimers.size),0);
   }finally{await page.close();}
 });
-test('constant-value cosmetic churn records classifier alternation without fixing the engine',async()=>{
+test('starting diagnostics during an already queued batch measures its pending age without flushing it',async()=>{
+  const page=await fixture(simple,{controlled:true});try{
+    await page.locator('#value').evaluate(node=>node.textContent='Synthetic pending value');
+    await page.waitForFunction(()=>engineJobs.size===1);
+    const started=await page.evaluate(()=>startDiagnostic());assert.equal(started.ok,true);
+    await page.evaluate(()=>new Promise(resolve=>setTimeout(resolve,25)));
+    const report=await page.evaluate(async()=>{await readDiagnostic('REPORT');return (await readDiagnostic('STOP')).report;});
+    assert.equal(report.stats.applies,0);assert.equal(report.stats.requests,0,'only requests inside the recording are counted');
+    assert.ok(report.stats.maxPendingAgeMs>=25,'pending age includes a deadline queued before recording');
+    assert.equal(await page.evaluate(()=>engineJobs.size),1,'passive stop leaves the engine deadline untouched');
+  }finally{await page.close();}
+});
+test('diagnostics distinguish unknown from populated without treating false as filled',async()=>{
+  const page=await fixture(simple);try{
+    const started=await page.evaluate(()=>startDiagnostic());assert.equal(started.ok,true);
+    await page.locator('#value').evaluate(node=>{node.innerHTML='<span role="combobox"></span>';});
+    await page.locator('[data-testid^="work-item-field."]').waitFor({state:'visible'});
+    const unknown=await page.evaluate(async()=>{sampleDiagnostic();return (await readDiagnostic('REPORT')).report.events.filter(event=>event.kind==='field').at(-1).classification;});
+    assert.equal(unknown,'unknown','unfamiliar widget is visible, not evidence of a filled value');
+    await page.locator('#value').evaluate(node=>node.textContent='Synthetic value');
+    await expect.poll(()=>page.evaluate(async()=>{sampleDiagnostic();return (await readDiagnostic('REPORT')).report.events.filter(event=>event.kind==='field').at(-1).classification;})).toBe('filled');
+    await page.locator('#value').evaluate(node=>node.textContent='');await page.locator('[data-testid^="work-item-field."]').waitFor({state:'hidden'});
+    const empty=await page.evaluate(async()=>{sampleDiagnostic();return (await readDiagnostic('STOP')).report.events.filter(event=>event.kind==='field').at(-1).classification;});assert.equal(empty,'empty');
+  }finally{await page.close();}
+});
+test('constant-value cosmetic churn stays empty while actual value fill and clear still record transitions',async()=>{
   const html=fs.readFileSync(path.join(__dirname,'../e2e/add-placeholders.html'),'utf8');
   const page=await fixture(html);try{
     const started=await page.evaluate(()=>startDiagnostic());assert.equal(started.ok,true);
-    // Use the fixture's real rich-text Add contract; never change its value.
     const field=page.locator('[data-testid^="work-item-field.rich-text."][data-testid$="unpinned-field"]').first();
     await field.waitFor({state:'hidden'});
-    await field.evaluate(node=>{const span=document.createElement('span');span.id='cosmetic';node.append(span);});
-    await field.waitFor({state:'visible'});
-    await expect.poll(()=>page.evaluate(async()=>((await readDiagnostic('REPORT')).report?.events||[]).some(event=>event.kind==='field' && event.classification==='filled'))).toBe(true);
-    await field.locator('#cosmetic').evaluate(node=>node.remove());await field.waitFor({state:'hidden'});
-    await expect.poll(()=>page.evaluate(async()=>((await readDiagnostic('REPORT')).report?.events||[]).some(event=>event.kind==='field' && event.classification==='empty'))).toBe(true);
-    const report=await page.evaluate(async()=>{await readDiagnostic('STOP');return (await readDiagnostic('REPORT')).report;});
+    await field.evaluate(async node=>{
+      window.cosmeticRestores=0;window.cosmeticObserver=new MutationObserver(records=>{for(const record of records)if(record.target.contains(node) && !record.target.hasAttribute('data-jira-trim-hidden'))cosmeticRestores++;});cosmeticObserver.observe(document,{subtree:true,attributes:true,attributeFilter:['data-jira-trim-hidden']});
+      for(let index=0;index<10;index++){const span=document.createElement('span');span.id='cosmetic';node.append(span);await new Promise(resolve=>setTimeout(resolve,20));span.remove();await new Promise(resolve=>setTimeout(resolve,20));}
+    });
+    assert.equal(await field.isVisible(),false);assert.equal(await page.evaluate(()=>cosmeticRestores),0,'no visible flip during continuous cosmetic churn');
+    const cosmetic=await page.evaluate(async()=>{sampleDiagnostic();return (await readDiagnostic('REPORT')).report;});
+    assert.equal(cosmetic.events.some(event=>event.kind==='field' && event.classification==='filled'),false);
+    assert.ok(cosmetic.events.some(event=>event.kind==='field' && event.classification==='empty'));
+    await field.locator('.rich-value > span').evaluate(node=>node.textContent='Synthetic populated value');await field.waitFor({state:'visible'});
+    await page.evaluate(()=>sampleDiagnostic());
+    await field.locator('.rich-value > span').evaluate(node=>node.textContent='Add text');await field.waitFor({state:'hidden'});
+    const report=await page.evaluate(async()=>{sampleDiagnostic();cosmeticObserver.disconnect();await readDiagnostic('STOP');return (await readDiagnostic('REPORT')).report;});
     const classified=report.events.filter(event=>event.kind==='field').map(event=>event.classification);
-    assert.ok(classified.includes('filled'));assert.ok(classified.includes('empty'));
-    assert.ok(report.stats.applies>=2);
+    assert.ok(classified.includes('filled'));assert.ok(classified.includes('empty'));assert.ok(report.stats.applies>=2);
   }finally{await page.close();}
 });
-test('heartbeat captures pending starvation without start, reads, stop or export forcing apply',async()=>{
+test('heartbeat permits bounded progress and coalescing records no fictitious timer resets',async()=>{
   const page=await fixture(simple);try{
-    await page.evaluate(()=>{window.ticks=0;window.beat=setInterval(()=>{document.querySelector('#heartbeat').textContent=String(++ticks);},15);document.querySelector('#value').textContent='PRIVATE_FILLED_VALUE';});
-    assert.equal((await page.evaluate(()=>startDiagnostic())).ok,true);
+    const started=await page.evaluate(()=>startDiagnostic());assert.equal(started.ok,true,JSON.stringify(started));
+    await page.evaluate(async()=>{window.ticks=0;window.beat=setInterval(()=>{document.querySelector('#heartbeat').textContent=String(++ticks);},15);document.querySelector('#value').textContent='PRIVATE_FILLED_VALUE';for(let index=0;index<4;index++){await new Promise(resolve=>setTimeout(resolve,10));document.querySelector('#value').setAttribute('aria-label','Synthetic '+index);}});
     await page.waitForFunction(()=>ticks>=40);
+    assert.equal(await page.locator('#value').isVisible(),true,'actual fill restored during continuing heartbeat');
     const report=await page.evaluate(async()=>{await readDiagnostic('REPORT');await readDiagnostic('STOP');const report=(await readDiagnostic('REPORT')).report;clearInterval(beat);return report;});
-    assert.equal(report.stats.applies,0);assert.ok(report.stats.requests>=20);assert.ok(report.stats.resets>=20);assert.ok(report.stats.maxPendingAgeMs>=300);
+    assert.ok(report.stats.applies>=1);assert.ok(report.stats.requests>=2);assert.equal(report.stats.resets,0,'coalescing does not reset a deadline');assert.ok(report.stats.maxPendingAgeMs>0);
     assert.equal(JSON.stringify(report).includes('PRIVATE'),false);
     assert.ok(report.mutations.some(item=>!item.inField && item.count>0));assert.equal(await page.evaluate(()=>diagTimers.size),0);
   }finally{await page.close();}
@@ -91,6 +122,19 @@ test('39 synthetic fields are all observed without field truncation',async()=>{
     assert.equal((await page.evaluate(()=>startDiagnostic())).ok,true);
     const report=await page.evaluate(async()=>{await readDiagnostic('STOP');return (await readDiagnostic('REPORT')).report;});
     assert.equal(report.fields.length,39);assert.equal(report.truncated.fields,false);assert.equal(report.events.filter(event=>event.kind==='field').length,39);assert.equal(report.events.filter(event=>event.kind==='field').at(-1).field,39);assert.equal(JSON.stringify(report).includes('PRIVATE'),false);
+  }finally{await page.close();}
+});
+test('independent 40-field matrix reports user-pinned and keyless fields with fixed tri-state enums',async()=>{
+  const html=fs.readFileSync(path.join(__dirname,'../e2e/value-field-matrix.html'),'utf8'),matrix=JSON.parse(fs.readFileSync(path.join(__dirname,'../e2e/value-field-matrix.json'),'utf8'));
+  const page=await fixture(html);try{
+    const started=await page.evaluate(()=>startDiagnostic());assert.equal(started.ok,true);
+    await page.evaluate(()=>{for(const node of document.querySelectorAll('[data-testid]'))if(JiraTrimDOM.isField(node))node.setAttribute('data-testid',node.getAttribute('data-testid'));});
+    await expect.poll(()=>page.evaluate(async()=>((await readDiagnostic('REPORT')).report?.stats.applies||0))).toBeGreaterThan(0);
+    const report=await page.evaluate(async()=>{sampleDiagnostic();return (await readDiagnostic('STOP')).report;});
+    assert.equal(matrix.coverage.fieldCount,40);assert.equal(report.fields.length,matrix.coverage.fieldCount);assert.equal(report.truncated.fields,false);
+    const latest=new Map(report.events.filter(event=>event.kind==='field').map(event=>[event.field,event.classification]));
+    assert.deepEqual(report.fields.map(field=>latest.get(field.id)),matrix.fields.map(field=>field.expected==='present'?'filled':field.expected));
+    assert.equal(JSON.stringify(report).includes('Synthetic field'),false);assert.equal(JSON.stringify(report).includes('work-item-field.'),false);
   }finally{await page.close();}
 });
 test('field IDs survive remounts, duplicate counts and ancestor visibility are sampled with hard caps',async()=>{
