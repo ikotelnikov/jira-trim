@@ -62,7 +62,7 @@
       if(!records.some(record=>record.type==='attributes' || record.type==='characterData' || Array.from(record.addedNodes).some(node=>node!==style && node.id!=='jira-trim-root') || Array.from(record.removedNodes).some(node=>node===style||node.id==='jira-trim-root'||node.nodeType===1||node.nodeType===3))) return;
       scheduleApply();
     });
-    observer.observe(document,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['data-testid','id','value','checked','selected','contenteditable','role','aria-expanded','data-read-view-fit-container-width','data-component-selector','aria-label','aria-valuenow','aria-valuetext','aria-selected']});
+    observer.observe(document,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['data-testid','id','value','checked','selected','contenteditable','role','aria-expanded','data-read-view-fit-container-width','data-component-selector','aria-label','aria-valuenow','aria-valuetext','aria-selected','aria-hidden','aria-live','type']});
   }
   function closeEditor() {if(editor) {editor.destroy();editor=null;changed();}}
   function deactivate(){closeEditor();site=null;restore();observer?.disconnect();observer=null;style.remove();}

@@ -21,7 +21,7 @@ Mode actions resolve the authorized active tab through a separate FIFO, obtain l
 
 A rule retains `id`, `enabled`, `label`, `mode`, `locator`, `ancestors`, and optional `condition`/`boundary`. Existing absent conditions stay absent. Stable testid/id, bounded path, scoped relative and closed button-group locator families share one validator. Relative/path proofs include the selected target structure; spacing-wrapper proofs may exclude the stable field subtree. Ambiguity/drift fails open or safely narrows, never blindly promotes to a broader ancestor.
 
-The rich-text empty contract requires matching field/tag-group identities, known compact inline-edit/read-view structure, proven empty edit chrome and the placeholder-only `None` view. Arbitrary FORM and None content are not globally ignored. Descendant native controls, meaningful headings, typed values/media, active editing and unknown content remain conservative.
+Empty read-view contracts require matching field/label/value/tag-group identities and closed, known structure. Legacy rich-text FORM/None handling remains separate from the observed `Add text` rich-text variant, Due date `Add due date`, and number `Add number` view with its proven reorder affordance. Native LABEL elements, presentation forms, decorative siblings and ordered wrappers are retained in the fixtures. Arbitrary FORM, None, Add text, Add due date, Add number and Drag to reorder content are not globally ignored. Descendant native controls, meaningful headings, typed values/media, active editing and unknown content remain conservative.
 
 ## Evidence boundaries
 

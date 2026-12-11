@@ -33,7 +33,7 @@ Open an approved issue and select **Configure current mode**. The bottom toolbar
 - Compact and Custom keep **separate drafts**. Mode changes through the toolbar, popup or shortcut preserve both drafts. Configure focuses an already open editor instead of canceling it.
 - **Done** saves both lists atomically. **Cancel** discards both drafts, keeping the chosen display mode. **Ctrl+Z / Cmd+Z** undoes draft edits across the lists, not mode switches; native text Undo remains untouched.
 - **Show all** cannot edit a list, but its pointer picker stays active. To configure an auto-hidden field by mouse: choose Show all, select the field, then choose Compact or Custom. The selected safe target carries over.
-- **Hide when empty** remains available on individual field rules. Recognized Jira rich-text presentation forms and their `None` placeholder are handled; actual typed `None`, zero, false, native values and media are not discarded as blank.
+- **Hide when empty** remains available on individual field rules. Recognized Jira rich-text presentation forms and their `None` placeholder are handled. Version 0.3.1 also recognizes the supplied rich-text `Add text`, Due date `Add due date`, and number `Add number` read views, including the proven pinned-number reorder control. These are structural contracts, not global text rules; typed placeholder words, zero, false, native values and media are not discarded as blank.
 - Removing or disabling a Compact manual rule does **not** override automatic hiding of an empty field. Choose Custom or Show all to see it; there is no implicit always-show exception.
 - Local name search lists mounted recognized fields/Automation, including duplicate names as separate identities. It does not interpret unrestricted natural-language requests.
 - Stale saves/settings changes reject visibly instead of merging deleted rules or overwriting another tab's changes. Reopen/retry against fresh settings.
@@ -81,6 +81,6 @@ npm run test:native
 npm run package
 ```
 
-Browser commands accept `CHROMIUM_PATH=/absolute/path/to/chrome`. Native testing requires Linux, Python 3, Xvfb and libXtst; run it through `npm run test:native` to get an isolated display. CI pins a Playwright-supported Ubuntu runner and installs those test-only OS dependencies. ZIP packaging uses Python 3's standard library and writes `dist/jira-trim-0.3.0.zip`.
+Browser commands accept `CHROMIUM_PATH=/absolute/path/to/chrome`. Native testing requires Linux, Python 3, Xvfb and libXtst; run it through `npm run test:native` to get an isolated display. CI pins a Playwright-supported Ubuntu runner and installs those test-only OS dependencies. ZIP packaging uses Python 3's standard library and writes `dist/jira-trim-0.3.1.zip`.
 
 See [architecture](docs/architecture.md), [mode protocol](docs/mode-protocol.md), [approved requirements](docs/modes-and-jira-contracts.md) and [contribution guidance](CONTRIBUTING.md). Jira Trim is independent and is not affiliated with or endorsed by Atlassian.
