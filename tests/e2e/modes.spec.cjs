@@ -296,3 +296,104 @@ test('Add-placeholder contracts support saved conditional Custom rules and resto
  for(const [id]of placeholderFields)await expect(page.getByTestId(id)).toBeVisible();
  expect((await config()).sites[0].profiles).toEqual(profiles);
 }));
+
+
+test('passive diagnostics covers 39 fields and downloads JSON without correcting live starvation',async({},testInfo)=>withModes(async({page,options,worker})=>{
+ await loadPlaceholders(page);
+ await page.evaluate(()=>{
+  const source=document.querySelector('[data-testid="work-item-field.rich-text.customfield_40001.unpinned-field"]');
+  for(let i=0;i<36;i++){
+   const clone=source.cloneNode(true),key='customfield_'+(60000+i);
+   for(const node of [clone,...clone.querySelectorAll('*')]){
+    node.removeAttribute('data-jira-trim-hidden');
+    for(const attr of [...node.attributes])if(attr.value.includes('customfield_40001'))node.setAttribute(attr.name,attr.value.replaceAll('customfield_40001',key));
+   }
+   document.querySelector('article').append(clone);
+  }
+  document.title='PRIVATE_DIAGNOSTIC_TITLE';
+ });
+ await page.waitForFunction(()=>{
+  const fields=[...document.querySelectorAll('[data-testid]')].filter(n=>/^work-item-field\..+\.(?:unpinned|pinned|admin-pinned)-field$/.test(n.dataset.testid));
+  return fields.length===39 && fields.every(n=>n.closest('[data-jira-trim-hidden]'));
+ });
+ const beforeStorage=await worker.evaluate(()=>chrome.storage.local.get(null));
+ await worker.evaluate(()=>{
+  globalThis.diagnosticControllerMessages=[];const original=chrome.tabs.sendMessage.bind(chrome.tabs);
+  chrome.tabs.sendMessage=async(...args)=>{diagnosticControllerMessages.push(args[1].type);return original(...args);};
+ });
+ await options.getByTestId('trim-diagnostics-refresh').click();
+ await expect(options.getByTestId('trim-diagnostics-tabs').locator('option')).toHaveCount(1);
+ await options.getByTestId('trim-diagnostics-start').click();
+ await expect(options.getByTestId('trim-diagnostics-status')).toContainText('Recording');
+ await options.screenshot({path:testInfo.outputPath('diagnostics-recording.png'),fullPage:true});
+ await page.evaluate(()=>{
+  const beat=document.createElement('aside');document.body.append(beat);window.diagnosticHeartbeatTicks=0;
+  window.diagnosticHeartbeat=setInterval(()=>beat.setAttribute('aria-live',++diagnosticHeartbeatTicks%2?'off':'polite'),15);
+  document.querySelector('.rich-value span').firstChild.data='PRIVATE_DIAGNOSTIC_VALUE';
+ });
+ await page.waitForFunction(()=>diagnosticHeartbeatTicks>=50);
+ await options.getByTestId('trim-diagnostics-stop').click();
+ await expect(options.getByTestId('trim-diagnostics-status')).toContainText('ready');
+ const downloaded=options.waitForEvent('download');await options.getByTestId('trim-diagnostics-download').click();
+ const download=await downloaded;expect(download.suggestedFilename()).toBe('jira-trim-diagnostics.json');
+ const target=testInfo.outputPath('diagnostic-export.json');await download.saveAs(target);
+ const json=await fs.readFile(target,'utf8'),report=JSON.parse(json);
+ expect(report.fields).toHaveLength(39);expect(report.truncated.fields).toBe(false);
+ expect(report.stats.applies).toBe(0);expect(report.stats.requests).toBeGreaterThan(20);expect(report.stats.resets).toBeGreaterThan(20);expect(report.stats.maxPendingAgeMs).toBeGreaterThan(300);
+ expect(report.mutations.some(m=>m.inField)).toBe(true);expect(report.mutations.some(m=>!m.inField)).toBe(true);
+ expect(report.build.manifestVersion).toBe('0.3.2');expect(Buffer.byteLength(json)).toBeLessThanOrEqual(131072);
+ for(const forbidden of ['PRIVATE','customfield_','Synthetic deliverables','work-item-field.','http:','chrome-extension:','documentToken','recordingToken'])expect(json).not.toContain(forbidden);
+ // The diagnostic operations must not force apply, even after stopping/exporting.
+ await expect(page.getByTestId(placeholderFields[0][0])).toBeHidden();
+ expect(await worker.evaluate(()=>diagnosticControllerMessages)).toEqual(['JIRA_TRIM_DIAGNOSTICS_PROBE','JIRA_TRIM_DIAGNOSTICS_START','JIRA_TRIM_DIAGNOSTICS_STOP','JIRA_TRIM_DIAGNOSTICS_REPORT']);
+ expect(await worker.evaluate(()=>chrome.storage.local.get(null))).toEqual(beforeStorage);
+ await options.screenshot({path:testInfo.outputPath('diagnostics-download-ready.png'),fullPage:true});
+ await page.evaluate(()=>clearInterval(diagnosticHeartbeat));
+ await expect(page.getByTestId(placeholderFields[0][0])).toBeVisible();
+}));
+
+
+for(const invalidation of ['navigation','close'])test('diagnostic old-target '+invalidation+' cannot discard a new capture in another Settings session',async()=>withModes(async({context,worker,id,options,page})=>{
+ await expect(impact(page)).toBeHidden();
+ const second=await context.newPage();await second.goto(base+'/browse/DEMO-43');await expect(impact(second)).toBeHidden();
+ const other=await context.newPage();const settingsURL='chrome-extension://'+id+'/options.html';
+ try{await other.goto(settingsURL);}catch(error){if(other.url()!==settingsURL)throw error;}
+ const ids=await worker.evaluate(async base=>{
+  const tabs=await chrome.tabs.query({});return {a:tabs.find(t=>t.url===base+'/browse/DEMO-42').id,b:tabs.find(t=>t.url===base+'/browse/DEMO-43').id};
+ },base);
+ await options.getByTestId('trim-diagnostics-refresh').click();await options.getByTestId('trim-diagnostics-tabs').selectOption(String(ids.a));
+ await options.getByTestId('trim-diagnostics-start').click();await expect(options.getByTestId('trim-diagnostics-status')).toContainText('Recording');
+ await options.getByTestId('trim-diagnostics-stop').click();await expect(options.getByTestId('trim-diagnostics-download')).toBeEnabled();
+ await other.getByTestId('trim-diagnostics-refresh').click();await other.getByTestId('trim-diagnostics-tabs').selectOption(String(ids.b));
+ // Controlled response barrier: real A report, B Start queued, old A invalidates,
+ // then release. No fake report data, forced clicks, sleeps or queue rewriting.
+ await worker.evaluate(({a,b})=>{
+  globalThis.diagRace={held:false,bReceived:false,oldEvent:false,discards:[]};
+  const original=chrome.tabs.sendMessage.bind(chrome.tabs);
+  chrome.tabs.sendMessage=async(...args)=>{
+   if(args[1].type==='JIRA_TRIM_DIAGNOSTICS_DISCARD')diagRace.discards.push(args[0]);
+   const response=await original(...args);
+   if(args[0]===a && args[1].type==='JIRA_TRIM_DIAGNOSTICS_REPORT' && !diagRace.held){
+    diagRace.held=true;await new Promise(resolve=>diagRace.release=resolve);
+   }
+   return response;
+  };
+  chrome.runtime.onMessage.addListener(message=>{if(message.type==='JIRA_TRIM_DIAGNOSTICS_START' && message.tabId===b)diagRace.bReceived=true;return false;});
+  chrome.tabs.onUpdated.addListener((tabId,change)=>{if(tabId===a&&(change.url||change.status==='loading'))diagRace.oldEvent=true;});
+  chrome.tabs.onRemoved.addListener(tabId=>{if(tabId===a)diagRace.oldEvent=true;});
+ },ids);
+ await options.getByTestId('trim-diagnostics-download').click();
+ await expect.poll(()=>worker.evaluate(()=>diagRace.held)).toBe(true);
+ await other.getByTestId('trim-diagnostics-start').click();
+ await expect.poll(()=>worker.evaluate(()=>diagRace.bReceived)).toBe(true);
+ if(invalidation==='navigation')await page.goto(base+'/browse/DEMO-44');else await page.close();
+ await expect.poll(()=>worker.evaluate(()=>diagRace.oldEvent)).toBe(true);
+ await worker.evaluate(()=>diagRace.release());
+ await expect(other.getByTestId('trim-diagnostics-status')).toContainText('Recording');
+ await expect(options.getByTestId('trim-diagnostics-download')).toBeDisabled();
+ await other.getByTestId('trim-diagnostics-stop').click();await expect(other.getByTestId('trim-diagnostics-status')).toContainText('ready');
+ const downloaded=other.waitForEvent('download');await other.getByTestId('trim-diagnostics-download').click();
+ const result=await downloaded;const report=JSON.parse(await fs.readFile(await result.path(),'utf8'));
+ expect(report.schemaVersion).toBe(1);expect(report.state.allowed).toBe(true);
+ expect(await worker.evaluate(b=>diagRace.discards.includes(b),ids.b)).toBe(false);
+}));

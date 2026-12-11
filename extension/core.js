@@ -88,7 +88,35 @@
     const legacy=validateLegacyConfig(config);
     return validateConfig({version:2,sites:legacy.sites.map(({rules,...site})=>({...site,profiles:{compact:{rules},custom:{rules:[]}}}))});
   }
-  const api = { normalizeBase, matchesSite, emptyConfig, locatorSelector, validateRules, validateProfiles, validateConfig, validateLegacyConfig, migrateConfig };
+  // Closed export boundary: never copy arbitrary page-derived keys or strings.
+  const diagnosticAttributes=['data-testid','id','value','checked','selected','contenteditable','role','aria-expanded','data-read-view-fit-container-width','data-component-selector','aria-label','aria-valuenow','aria-valuetext','aria-selected','aria-hidden','aria-live','type'];
+  function censorDiagnosticReport(raw,metadata={}) {
+    raw=raw && typeof raw==='object'?raw:{};
+    const number=(value,max=1e9)=>typeof value==='number' && Number.isFinite(value)?Math.min(max,Math.max(0,Math.round(value*100)/100)):0;
+    const choice=(value,choices,fallback)=>choices.includes(value)?value:fallback;
+    const mode=value=>choice(value,['compact','custom','showAll'],'unknown');
+    const generations=raw.generations||raw.build||{},stats=raw.stats||{},state=raw.state||{};
+    const result={schemaVersion:1,privacy:'censored-local-only',build:{manifestVersion:/^\d{1,5}\.\d{1,5}\.\d{1,5}(?:\.\d{1,5})?$/.test(metadata.manifestVersion)?metadata.manifestVersion:'unknown',worker:'diag-worker-1',core:generations.core==='diag-core-1'?'diag-core-1':'unknown',dom:generations.dom==='diag-dom-1'?'diag-dom-1':'unknown',controller:generations.controller==='diag-controller-1'?'diag-controller-1':'unknown'},elapsedMs:number(raw.elapsedMs,30000),reason:choice(raw.reason,['manual','duration','recording'],'unknown'),state:{allowed:state.allowed===true,mode:mode(state.mode),navigationEpoch:number(state.navigationEpoch),editorOpen:state.editorOpen===true},stats:{},mutations:[],fields:[],events:[],truncated:{fields:raw.truncated?.fields===true,events:raw.truncated?.events===true,mutations:raw.truncated?.mutations===true,scan:raw.truncated?.scan===true,bytes:raw.truncated?.bytes===true}};
+    for(const key of ['requests','resets','applies','totalApplyMs','maxApplyMs','maxPendingAgeMs'])result.stats[key]=number(stats[key]);
+    for(const item of (Array.isArray(raw.mutations)?raw.mutations:[]).slice(0,80))result.mutations.push({type:choice(item?.type,['childList','characterData','attributes'],'other'),attribute:choice(item?.attribute,diagnosticAttributes,'other'),inField:item?.inField===true,count:number(item?.count)});
+    const fields=Array.isArray(raw.fields)?raw.fields:[],events=Array.isArray(raw.events)?raw.events:[];
+    if(fields.length>64)result.truncated.fields=true;
+    result.fields=fields.slice(0,64).map((field,index)=>({id:index+1,type:choice(field?.type,['rich-text','text','number','date','user','select','labels','status','priority'],'other')}));
+    if(events.length>400)result.truncated.events=true;
+    for(const event of events.slice(0,400)) {
+      if(!event || typeof event!=='object')continue;
+      const base={t:number(event.t,30000),kind:event.kind};
+      if(event.kind==='field')Object.assign(base,{field:number(event.field,64),duplicates:number(event.duplicates,4000),classification:choice(event.classification,['empty','filled'],'unknown'),marked:event.marked===true,ancestorMarked:event.ancestorMarked===true,ancestorHidden:event.ancestorHidden===true,visible:event.visible===true,height:number(event.height,100000),focus:choice(event.focus,['none','input','textarea','select','contenteditable','textbox','button','other'],'other')});
+      else if(event.kind==='sample')Object.assign(base,{pendingAgeMs:number(event.pendingAgeMs,30000),styleCount:number(event.styleCount,4000),styleConnected:event.styleConnected===true,expectedRule:event.expectedRule===true,allowed:event.allowed===true,mode:mode(event.mode),navigationEpoch:number(event.navigationEpoch),editorOpen:event.editorOpen===true});
+      else if(event.kind==='apply')base.durationMs=number(event.durationMs,30000);
+      else if(event.kind==='context')base.outcome=choice(event.outcome,['allowed','denied','unavailable','superseded','navigation'],'unavailable');
+      else continue;
+      result.events.push(base);
+    }
+    while(JSON.stringify(result).length>131072 && result.events.length){result.events.pop();result.truncated.bytes=true;}
+    return result;
+  }
+  const api = { diagnosticGeneration:'diag-core-1',diagnosticAttributes,censorDiagnosticReport, normalizeBase, matchesSite, emptyConfig, locatorSelector, validateRules, validateProfiles, validateConfig, validateLegacyConfig, migrateConfig };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   root.JiraTrimCore = api;
 })(typeof window !== 'undefined' ? window : globalThis);

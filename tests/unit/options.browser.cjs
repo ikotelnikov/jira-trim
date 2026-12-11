@@ -16,6 +16,34 @@ async function optionsPage(initial={version:1,sites:[]}){
   if(fs.existsSync(path.join(ext,'options.js')))await page.addScriptTag({path:path.join(ext,'options.js')});
   return page;
 }
+test('Settings diagnostics controls use only passive routes and download a local censored JSON Blob',async()=>{
+  const page=await browser.newPage();await page.setContent(fs.readFileSync(path.join(ext,'options.html'),'utf8'));
+  await page.evaluate(()=>{
+    window.sent=[];window.reportBlob=null;window.revoked=[];window.recording=false;
+    const timeout=window.setTimeout;window.setTimeout=(fn,ms,...args)=>{if(ms===30000)window.expireDiagnosticUI=fn;return timeout(fn,ms,...args);};
+    URL.createObjectURL=blob=>{reportBlob=blob;return 'blob:diagnostic-test';};URL.revokeObjectURL=url=>revoked.push(url);
+    document.addEventListener('click',event=>{if(event.target.matches('a[download]'))event.preventDefault();});
+    window.chrome={runtime:{sendMessage:async payload=>{
+      sent.push(payload);
+      if(payload.type==='JIRA_TRIM_GET_CONFIG')return {ok:true,protocolVersion:2,configVersion:2,config:{version:2,sites:[]}};
+      if(payload.type==='JIRA_TRIM_DIAGNOSTICS_LIST')return {ok:true,protocolVersion:2,configVersion:2,tabs:[{tabId:7,hostname:'jira.example'}]};
+      if(payload.type==='JIRA_TRIM_DIAGNOSTICS_START'){recording=true;return {ok:true,protocolVersion:2,configVersion:2,capture:{tabId:7,target:{documentToken:'a'.repeat(32),navigationEpoch:0},recordingToken:'b'.repeat(32)}};}
+      if(payload.type==='JIRA_TRIM_DIAGNOSTICS_STOP')recording=false;
+      return {ok:true,protocolVersion:2,configVersion:2,recording,report:{schemaVersion:1,privacy:'censored-local-only'}};
+    }},commands:{getAll:async()=>[]},storage:{onChanged:{addListener:()=>{}}}};
+  });
+  await page.addScriptTag({path:path.join(ext,'core.js')});await page.addScriptTag({path:path.join(ext,'options.js')});
+  try{
+    const start=page.getByTestId('trim-diagnostics-start'),stop=page.getByTestId('trim-diagnostics-stop'),download=page.getByTestId('trim-diagnostics-download');
+    await start.waitFor();assert.equal(await download.isDisabled(),true);
+    assert.equal(await page.getByTestId('trim-diagnostics-tabs').textContent(),'Tab 1 · jira.example');
+    await start.click();await page.evaluate(()=>expireDiagnosticUI());assert.equal(await start.isDisabled(),true,'deadline does not lose the capture handle by enabling premature restart');assert.equal(await download.isDisabled(),false);await stop.click();await download.click();
+    const result=await page.evaluate(async()=>({report:JSON.parse(await reportBlob.text()),revoked,sent}));
+    assert.equal(result.report.schemaVersion,1);assert.deepEqual(result.revoked,['blob:diagnostic-test']);
+    assert.deepEqual(result.sent.filter(message=>message.type.startsWith('JIRA_TRIM_DIAGNOSTICS_')).map(message=>message.type),['JIRA_TRIM_DIAGNOSTICS_LIST','JIRA_TRIM_DIAGNOSTICS_START','JIRA_TRIM_DIAGNOSTICS_STOP','JIRA_TRIM_DIAGNOSTICS_REPORT']);
+    assert.ok(!result.sent.some(message=>['JIRA_TRIM_GET_CONTEXT','JIRA_TRIM_GET_ACTIVE_STATE'].includes(message.type)));
+  }finally{await page.close();}
+});
 test('onboarding asks for only the approved origin on a click and can disable or remove a site',async()=>{
   const page=await optionsPage();
   assert.equal(await page.getByTestId('trim-base-url').count(),1);

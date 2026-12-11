@@ -12,6 +12,107 @@
   let site=null, editor=null, observer=null, timer=null, refreshSequence=0;
   let lastUrl=location.href, hidden=new Set(), activeMode='compact', navigationEpoch=0, revision=0;
   let actions=Promise.resolve(), latestRefresh=Promise.resolve();
+  // Passive, opt-in telemetry stays in this isolated world. No idle buffers,
+  // observers or timers; read/start/stop never enter the engine's action queue.
+  let diagnostics=null, diagnosticResult=null, diagnosticIdentity=null;
+  const diagnosticGeneration='diag-controller-1';
+  function diagnosticDiscard(){diagnostics?.finish(null);diagnostics=null;diagnosticResult=null;diagnosticIdentity=null;}
+  function diagnosticStart() {
+    diagnosticDiscard();
+    const started=performance.now(),url=location.href,ids=new Map(),classified=new WeakMap(),lastSnapshots=new Map();
+    const data={generations:{controller:diagnosticGeneration,core:Core.diagnosticGeneration,dom:DOM.diagnosticGeneration},elapsedMs:0,reason:'recording',state:{},stats:{requests:0,resets:0,applies:0,totalApplyMs:0,maxApplyMs:0,maxPendingAgeMs:0},fields:[],events:[],mutations:[],truncated:{}};
+    let pendingSince=null,sampler=null,deadline=null,active=true,classificationCount=0;
+    const elapsed=()=>Math.min(30000,Math.max(0,performance.now()-started));
+    const event=entry=>{if(data.events.length<400)data.events.push({t:elapsed(),...entry});else data.truncated.events=true;};
+    const increment=(key)=>{data.stats[key]=Math.min(1e9,data.stats[key]+1);};
+    function pendingAge(){const age=pendingSince===null?0:performance.now()-pendingSince;data.stats.maxPendingAgeMs=Math.max(data.stats.maxPendingAgeMs,age);return age;}
+    function snapshotState(){data.state={allowed:!!site,mode:activeMode,navigationEpoch,editorOpen:!!editor};data.elapsedMs=elapsed();}
+    function sample() {
+      if(!active)return;
+      if(location.href!==url || !site){diagnosticDiscard();return;}
+      snapshotState();
+      let expectedRule=false;
+      try {expectedRule=Array.from(style.sheet?.cssRules||[]).some(rule=>rule.selectorText==='['+MARK+']' && rule.style?.display==='none' && rule.style.getPropertyPriority('display')==='important');}catch{/* Disconnected style. */}
+      event({kind:'sample',pendingAgeMs:pendingAge(),styleCount:document.querySelectorAll('#jira-trim-style').length,styleConnected:style.isConnected,expectedRule,...data.state});
+      const walker=document.createTreeWalker(document.documentElement,NodeFilter.SHOW_ELEMENT),found=new Map();
+      let node=walker.currentNode,scanned=0;
+      while(node && scanned++<4000) {
+        if(DOM.isField(node)) {
+          const key=node.getAttribute('data-testid');
+          if(key.length>512){data.truncated.fields=true;node=walker.nextNode();continue;}
+          if(ids.has(key) || ids.size<64) {
+            if(!ids.has(key)) {const id=ids.size+1;ids.set(key,id);const type=key.split('.')[1];data.fields.push({id,type:['rich-text','text','number','date','user','select','labels','status','priority'].includes(type)?type:'other'});}
+            const previous=found.get(key);if(previous)previous.count++;else found.set(key,{node,count:1});
+          } else data.truncated.fields=true;
+        }
+        node=walker.nextNode();
+      }
+      if(node)data.truncated.scan=true;
+      for(const [key,item] of found) {
+        const node=item.node;let ancestor=node.parentElement,ancestorMarked=false,ancestorHidden=false,depth=0;
+        while(ancestor && depth++<32){
+          if(ancestor.hasAttribute(MARK))ancestorMarked=true;
+          const computed=getComputedStyle(ancestor);if(computed.display==='none' || computed.visibility==='hidden')ancestorHidden=true;
+          ancestor=ancestor.parentElement;
+        }
+        const focus=document.activeElement;
+        let focusType='none';
+        if(node.contains(focus))focusType=focus.matches('input')?'input':focus.matches('textarea')?'textarea':focus.matches('select')?'select':focus.matches('[contenteditable]:not([contenteditable="false"])')?'contenteditable':focus.matches('[role="textbox"]')?'textbox':focus.matches('button')?'button':'other';
+        const bounds=node.getBoundingClientRect();
+        const entry={kind:'field',field:ids.get(key),duplicates:item.count,classification:classified.has(node)?(classified.get(node)?'empty':'filled'):'unknown',marked:node.hasAttribute(MARK),ancestorMarked,ancestorHidden,visible:bounds.height>0 && bounds.width>0 && getComputedStyle(node).visibility!=='hidden',height:bounds.height,focus:focusType};
+        const signature=JSON.stringify(entry);if(lastSnapshots.get(key)!==signature){event(entry);lastSnapshots.set(key,signature);}
+      }
+    }
+    const recorder={
+      request(){increment('requests');if(pendingSince===null)pendingSince=performance.now();else increment('resets');pendingAge();},
+      applyStart(){increment('applies');pendingAge();pendingSince=null;return performance.now();},
+      applyEnd(start){const duration=performance.now()-start;data.stats.totalApplyMs+=duration;data.stats.maxApplyMs=Math.max(data.stats.maxApplyMs,duration);event({kind:'apply',durationMs:duration});},
+      context(outcome){event({kind:'context',outcome});},
+      mutations(records){
+        if(records.length>200)data.truncated.mutations=true;
+        for(const record of records.slice(0,200)) {
+          const type=['childList','characterData','attributes'].includes(record.type)?record.type:'other';
+          const attribute=Core.diagnosticAttributes.includes(record.attributeName)?record.attributeName:'other';
+          const inField=!!DOM.field(record.target.nodeType===1?record.target:record.target.parentElement);
+          let entry=data.mutations.find(item=>item.type===type && item.attribute===attribute && item.inField===inField);
+          if(!entry){entry={type,attribute,inField,count:0};data.mutations.push(entry);}entry.count=Math.min(1e9,entry.count+1);
+        }
+      },
+      report(){snapshotState();pendingAge();return Core.censorDiagnosticReport(data,{manifestVersion:chrome.runtime.getManifest().version});},
+      finish(reason){
+        if(!active)return;active=false;clearInterval(sampler);clearTimeout(deadline);DOM.setDiagnosticClassification(null);
+        if(reason){snapshotState();pendingAge();data.reason=reason;diagnosticResult=Core.censorDiagnosticReport(data,{manifestVersion:chrome.runtime.getManifest().version});}
+        ids.clear();lastSnapshots.clear();if(diagnostics===recorder)diagnostics=null;
+      }
+    };
+    diagnostics=recorder;diagnosticIdentity={url,target:target(),recordingToken:Array.from(crypto.getRandomValues(new Uint8Array(16)),byte=>byte.toString(16).padStart(2,'0')).join('')};
+    DOM.setDiagnosticClassification((node,result)=>{
+      if(classified.has(node))classified.set(node,result);
+      else if(classificationCount<128){classified.set(node,result);classificationCount++;}
+      else data.truncated.fields=true;
+    });
+    sample();sampler=setInterval(sample,250);deadline=setTimeout(()=>recorder.finish('duration'),30000);
+  }
+  function diagnosticMessage(payload) {
+    const supported=Core.diagnosticGeneration==='diag-core-1' && DOM.diagnosticGeneration==='diag-dom-1' && typeof DOM.setDiagnosticClassification==='function';
+    const fail=code=>({ok:false,diagnosticVersion:1,code});
+    if(!supported)return fail('RELOAD_REQUIRED');
+    if(payload.type==='JIRA_TRIM_DIAGNOSTICS_PROBE')return {ok:true,diagnosticVersion:1,allowed:!!site && location.href===lastUrl,target:target()};
+    if(payload.type==='JIRA_TRIM_DIAGNOSTICS_START') {
+      if(location.href!==lastUrl || payload.expectedUrl!==location.href || JSON.stringify(payload.expectedTarget)!==JSON.stringify(target()) || !site || !Core.matchesSite(site,location.href))return fail('TARGET_CHANGED');
+      if(diagnostics)return fail('RECORDING_EXISTS');diagnosticStart();
+      return {ok:true,diagnosticVersion:1,target:target(),recordingToken:diagnosticIdentity.recordingToken};
+    }
+    if(!diagnosticIdentity)return fail('NO_RECORDING');
+    if(location.href!==diagnosticIdentity.url || JSON.stringify(target())!==JSON.stringify(diagnosticIdentity.target)){diagnosticDiscard();return fail('TARGET_CHANGED');}
+    if(JSON.stringify(payload.expectedTarget)!==JSON.stringify(diagnosticIdentity.target) || payload.recordingToken!==diagnosticIdentity.recordingToken)return fail('TARGET_CHANGED');
+    if(payload.type==='JIRA_TRIM_DIAGNOSTICS_DISCARD'){diagnosticDiscard();return {ok:true,diagnosticVersion:1};}
+    if(payload.type==='JIRA_TRIM_DIAGNOSTICS_STOP')diagnostics?.finish('manual');
+    if(!['JIRA_TRIM_DIAGNOSTICS_STOP','JIRA_TRIM_DIAGNOSTICS_REPORT'].includes(payload.type))return fail('UNKNOWN_REQUEST');
+    return {ok:true,diagnosticVersion:1,target:target(),recordingToken:diagnosticIdentity.recordingToken,recording:!!diagnostics,report:diagnostics?diagnostics.report():diagnosticResult};
+  }
+  window.addEventListener('pagehide',diagnosticDiscard);
+
   function pageKey(value) {
     const url=new URL(value),issue=url.pathname.match(/\/(?:browse|issues)\/([A-Z][A-Z0-9_]*-\d+)(?:\/|$)/i)?.[1] || ((/\/issues\/?$/.test(url.pathname)||/\/projects\//.test(url.pathname))?url.searchParams.get('selectedIssue'):null);
     return url.origin+(issue?'|issue:'+issue.toUpperCase():url.pathname+url.search);
@@ -32,6 +133,7 @@
   }
   function apply() {
     if(!document.documentElement) return;
+    const diagnosticApply=diagnostics,diagnosticApplyStart=diagnosticApply?.applyStart();
     if(!style.isConnected && site) document.documentElement.append(style);
     const next=new Set();
     if(site && Core.matchesSite(site,location.href) && activeMode!=='showAll') {
@@ -43,6 +145,7 @@
     document.querySelectorAll('['+MARK+']').forEach(node=>{if(!next.has(node)) node.removeAttribute(MARK);});
     for(const node of next) if(!node.hasAttribute(MARK)) node.setAttribute(MARK,'');
     hidden=next;
+    diagnosticApply?.applyEnd(diagnosticApplyStart);
   }
   function setMode(mode) {
     if(!modes.includes(mode))throw new Error('Invalid display mode.');
@@ -50,6 +153,7 @@
   }
   function scheduleApply() {
     if(!site)return;
+    diagnostics?.request();
     clearTimeout(timer);
     timer=setTimeout(()=>{if(location.href!==lastUrl) urlChanged();else {apply();editor?.ensureMounted();}},60);
   }
@@ -59,17 +163,19 @@
   function observe() {
     if(observer) return;
     observer=new MutationObserver(records=>{
+      diagnostics?.mutations(records);
       if(!records.some(record=>record.type==='attributes' || record.type==='characterData' || Array.from(record.addedNodes).some(node=>node!==style && node.id!=='jira-trim-root') || Array.from(record.removedNodes).some(node=>node===style||node.id==='jira-trim-root'||node.nodeType===1||node.nodeType===3))) return;
       scheduleApply();
     });
     observer.observe(document,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['data-testid','id','value','checked','selected','contenteditable','role','aria-expanded','data-read-view-fit-container-width','data-component-selector','aria-label','aria-valuenow','aria-valuetext','aria-selected','aria-hidden','aria-live','type']});
   }
   function closeEditor() {if(editor) {editor.destroy();editor=null;changed();}}
-  function deactivate(){closeEditor();site=null;restore();observer?.disconnect();observer=null;style.remove();}
+  function deactivate(){diagnosticDiscard();closeEditor();site=null;restore();observer?.disconnect();observer=null;style.remove();}
   function refresh() {
     const sequence=++refreshSequence,requestedUrl=location.href,epoch=navigationEpoch;
     const run=async()=>{try {
       const result=await message({type:'JIRA_TRIM_GET_CONTEXT'});
+      diagnostics?.context(sequence!==refreshSequence?'superseded':requestedUrl!==location.href || epoch!==navigationEpoch?'navigation':result.site?'allowed':'denied');
       if(sequence!==refreshSequence)return latestRefresh;
       if(requestedUrl!==location.href || epoch!==navigationEpoch)return;
       const next=result.site && Core.matchesSite(result.site,location.href) ? Core.validateConfig({version:2,sites:[result.site]}).sites[0]:null;
@@ -80,6 +186,7 @@
       if(!site)deactivate();else {observe();apply();}
       if(different)changed();
     } catch {
+      diagnostics?.context('unavailable');
       if(sequence!==refreshSequence)return latestRefresh;
       if(requestedUrl!==location.href || epoch!==navigationEpoch)return;
       deactivate();changed();
@@ -88,6 +195,7 @@
   }
   function urlChanged() {
     if(location.href===lastUrl) return;
+    diagnosticDiscard();
     const previous=lastUrl;lastUrl=location.href;navigationEpoch++;closeEditor();restore();
     if(pageKey(previous)!==pageKey(lastUrl))activeMode='compact';
     changed();return refresh();
@@ -127,6 +235,10 @@
     const result=actions.then(run);actions=result.catch(()=>{});return result;
   }
   chrome.runtime.onMessage.addListener((payload,sender,respond)=>{
+    if(payload?.type?.startsWith('JIRA_TRIM_DIAGNOSTICS_')) {
+      if(sender.id!==chrome.runtime.id || sender.url!==chrome.runtime.getURL('background.js') || payload.protocolVersion!==2)return false;
+      respond({...diagnosticMessage(payload),protocolVersion:2,configVersion:2});return false;
+    }
     const trusted=sender.id===chrome.runtime.id && typeof sender.url==='string' && sender.url.startsWith(chrome.runtime.getURL(''));
     if(!trusted) return false;
     const reply=result=>respond({...result,protocolVersion:2,configVersion:2});

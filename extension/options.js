@@ -79,5 +79,49 @@
   chrome.storage.onChanged.addListener((changes,area)=>{if(area==='local'&&changes.jiraTrimConfig&&!busy)get().then(render).catch(error=>status.textContent=error.message);});
   find('trim-shortcuts-settings').onclick=()=>chrome.tabs.create({url:'chrome://extensions/shortcuts'});
   chrome.commands.getAll().then(commands=>{find('trim-shortcut').textContent=commands.find(command=>command.name==='cycle-mode')?.shortcut || 'Unassigned';}).catch(()=>{find('trim-shortcut').textContent='Unavailable';});
+  // Diagnostics have their own passive route. Never reuse popup state reads.
+  const diagnosticTabs=find('trim-diagnostics-tabs'),diagnosticStatus=find('trim-diagnostics-status');
+  const diagnosticStartButton=find('trim-diagnostics-start'),diagnosticStopButton=find('trim-diagnostics-stop'),diagnosticDownloadButton=find('trim-diagnostics-download'),diagnosticRefreshButton=find('trim-diagnostics-refresh');
+  let diagnosticCapture=null,diagnosticRunning=false,diagnosticStopped=false,diagnosticBusy=false,diagnosticDeadline=null;
+  function diagnosticControls(){
+    diagnosticTabs.disabled=diagnosticBusy || diagnosticRunning;
+    diagnosticStartButton.disabled=diagnosticBusy || diagnosticRunning || !!diagnosticCapture && !diagnosticStopped || !diagnosticTabs.value;
+    diagnosticStopButton.disabled=diagnosticBusy || !diagnosticCapture;
+    diagnosticDownloadButton.disabled=diagnosticBusy || diagnosticRunning || !diagnosticCapture;
+    diagnosticRefreshButton.disabled=diagnosticBusy || diagnosticRunning;
+  }
+  async function diagnosticAction(work){
+    if(diagnosticBusy)return;diagnosticBusy=true;diagnosticControls();
+    try{await work();}catch(error){clearTimeout(diagnosticDeadline);diagnosticRunning=false;diagnosticCapture=null;diagnosticStatus.textContent=error.message;}finally{diagnosticBusy=false;diagnosticControls();}
+  }
+  async function diagnosticList(){
+    const result=await send({type:'JIRA_TRIM_DIAGNOSTICS_LIST'}),previous=diagnosticTabs.value;
+    diagnosticTabs.replaceChildren();
+    for(const [index,tab] of (result.tabs||[]).entries()){
+      const option=document.createElement('option');option.value=String(tab.tabId);option.textContent='Tab '+(index+1)+' · '+tab.hostname;diagnosticTabs.append(option);
+    }
+    if(Array.from(diagnosticTabs.options).some(option=>option.value===previous))diagnosticTabs.value=previous;
+    if(!diagnosticTabs.options.length)diagnosticStatus.textContent='No currently approved Jira tabs. Open an approved issue page, then refresh tabs.';
+  }
+  diagnosticTabs.onchange=diagnosticControls;
+  diagnosticRefreshButton.onclick=()=>diagnosticAction(diagnosticList);
+  diagnosticStartButton.onclick=()=>diagnosticAction(async()=>{
+    const result=await send({type:'JIRA_TRIM_DIAGNOSTICS_START',tabId:Number(diagnosticTabs.value)});
+    diagnosticCapture=result.capture;diagnosticRunning=true;diagnosticStopped=false;diagnosticStatus.textContent='Recording up to 30 seconds. Reproduce the problem in the Jira tab without opening the popup.';
+    clearTimeout(diagnosticDeadline);diagnosticDeadline=setTimeout(()=>{diagnosticRunning=false;diagnosticStatus.textContent='Recording window ended. Download the report or click Stop before starting again.';diagnosticControls();},30000);
+  });
+  diagnosticStopButton.onclick=()=>diagnosticAction(async()=>{
+    await send({type:'JIRA_TRIM_DIAGNOSTICS_STOP',capture:diagnosticCapture});clearTimeout(diagnosticDeadline);diagnosticRunning=false;diagnosticStopped=true;diagnosticStatus.textContent='Stopped. The report is ready to download.';
+  });
+  diagnosticDownloadButton.onclick=()=>diagnosticAction(async()=>{
+    const result=await send({type:'JIRA_TRIM_DIAGNOSTICS_REPORT',capture:diagnosticCapture});
+    if(result.recording){diagnosticRunning=true;diagnosticStatus.textContent='Still recording. Click Stop before downloading.';return;}
+    diagnosticStopped=true;
+    const url=URL.createObjectURL(new Blob([JSON.stringify(result.report)],{type:'application/json'})),anchor=document.createElement('a');
+    try{anchor.href=url;anchor.download='jira-trim-diagnostics.json';document.body.append(anchor);anchor.click();}finally{anchor.remove();URL.revokeObjectURL(url);}
+    diagnosticStatus.textContent='Downloaded censored JSON. Review it before sharing.';
+  });
+  window.addEventListener('pagehide',()=>clearTimeout(diagnosticDeadline));
+  diagnosticAction(diagnosticList);
   get().then(render).catch(error=>status.textContent=error.message);
 })();

@@ -8,7 +8,7 @@ const dir = path.join(__dirname, '../../extension');
 function harness(initial, tabs=[{id:7,url:'https://jira.example/browse/ABC-1'}]) {
   const listeners = {}, calls = {registered:[], injected:[], messages:[], options:0, writes:[], access:[]}, stored = {jiraTrimConfig: initial};
   let registered=[],granted=true,active=tabs[0]?.id;const states=new Map(tabs.map(tab=>[tab.id,{ok:true,protocolVersion:2,configVersion:2,allowed:true,mode:'compact',target:{documentToken:'doc-'+tab.id,navigationEpoch:0},revision:0}]));
-  const chrome = {runtime:{id:'test-id',getURL:p=>'chrome-extension://test-id/'+p,onMessage:{addListener:fn=>listeners.message=fn},onInstalled:{addListener:fn=>listeners.install=fn},onStartup:{addListener:fn=>listeners.start=fn},sendMessage:async()=>{},openOptionsPage:async()=>calls.options++}, storage:{local:{get:async()=>stored,set:async value=>{calls.writes.push(structuredClone(value));Object.assign(stored,value);},setAccessLevel:async value=>{calls.access.push(value.accessLevel);} },onChanged:{addListener:fn=>listeners.change=fn}},commands:{onCommand:{addListener:fn=>listeners.command=fn}},permissions:{onAdded:{addListener:fn=>listeners.added=fn},contains:async()=>true,onRemoved:{addListener:fn=>listeners.removed=fn}},scripting:{getRegisteredContentScripts:async()=>registered,unregisterContentScripts:async({ids})=>{registered=registered.filter(script=>!ids.includes(script.id));},registerContentScripts:async scripts=>{registered.push(...scripts);calls.registered.push(...scripts);},executeScript:async args=>calls.injected.push(args)},tabs:{query:async query=>query?.active?tabs.filter(tab=>tab.id===active):tabs,get:async id=>tabs.find(tab=>tab.id===id),sendMessage:async(id,message)=>{calls.messages.push({id,message});const state=states.get(id);if(message.type==='JIRA_TRIM_SET_MODE')state.mode=message.mode;if(message.type==='JIRA_TRIM_CYCLE_MODE'){const modes=['compact','custom','showAll'];state.mode=modes[(modes.indexOf(state.mode)+1)%3];}return structuredClone(state);}}};
+  const chrome = {runtime:{id:'test-id',getURL:p=>'chrome-extension://test-id/'+p,onMessage:{addListener:fn=>listeners.message=fn},onInstalled:{addListener:fn=>listeners.install=fn},onStartup:{addListener:fn=>listeners.start=fn},sendMessage:async()=>{},openOptionsPage:async()=>calls.options++}, storage:{local:{get:async()=>stored,set:async value=>{calls.writes.push(structuredClone(value));Object.assign(stored,value);},setAccessLevel:async value=>{calls.access.push(value.accessLevel);} },onChanged:{addListener:fn=>listeners.change=fn}},commands:{onCommand:{addListener:fn=>listeners.command=fn}},permissions:{onAdded:{addListener:fn=>listeners.added=fn},contains:async()=>true,onRemoved:{addListener:fn=>listeners.removed=fn}},scripting:{getRegisteredContentScripts:async()=>registered,unregisterContentScripts:async({ids})=>{registered=registered.filter(script=>!ids.includes(script.id));},registerContentScripts:async scripts=>{registered.push(...scripts);calls.registered.push(...scripts);},executeScript:async args=>calls.injected.push(args)},tabs:{onUpdated:{addListener:fn=>listeners.tabUpdated=fn},onRemoved:{addListener:fn=>listeners.tabRemoved=fn},query:async query=>query?.active?tabs.filter(tab=>tab.id===active):tabs,get:async id=>tabs.find(tab=>tab.id===id),sendMessage:async(id,message)=>{calls.messages.push({id,message});const state=states.get(id);if(message.type==='JIRA_TRIM_SET_MODE')state.mode=message.mode;if(message.type==='JIRA_TRIM_CYCLE_MODE'){const modes=['compact','custom','showAll'];state.mode=modes[(modes.indexOf(state.mode)+1)%3];}return structuredClone(state);}}};
   const context = vm.createContext({chrome,console,URL,setTimeout,clearTimeout,structuredClone});
   context.importScripts = name=>vm.runInContext(fs.readFileSync(path.join(dir,name),'utf8'),context);
   const source = fs.existsSync(path.join(dir,'background.js')) ? fs.readFileSync(path.join(dir,'background.js'),'utf8') : '';
@@ -19,6 +19,123 @@ function harness(initial, tabs=[{id:7,url:'https://jira.example/browse/ABC-1'}])
 const config = ()=>({version:2, sites:[{id:'one',baseUrl:'https://jira.example',scope:'issues',enabled:true,profiles:{compact:{rules:[]},custom:{rules:[]}}}]});
 const extensionSender = {id:'test-id',url:'chrome-extension://test-id/options.html'};
 const contentSender = {id:'test-id',url:'https://jira.example/browse/ABC-1',frameId:0,tab:{id:7}};
+
+test('passive diagnostics require exact Settings sender and start without active-state routing or injection',async()=>{
+  const h=harness(config()),target={documentToken:'a'.repeat(32),navigationEpoch:0};
+  h.chrome.tabs.sendMessage=async(id,message,options)=>{
+    h.calls.messages.push({id,message,options});
+    return {ok:true,diagnosticVersion:1,allowed:true,target,recordingToken:'b'.repeat(32)};
+  };
+  for(const sender of [contentSender,{...extensionSender,id:'other'},{...extensionSender,url:extensionSender.url+'/evil'},{...extensionSender,url:'chrome-extension://test-id/popup.html'}]){
+    assert.equal((await h.send({type:'JIRA_TRIM_DIAGNOSTICS_START',tabId:7},sender)).ok,false);
+  }
+  const list=await h.send({type:'JIRA_TRIM_DIAGNOSTICS_LIST'},extensionSender);
+  assert.equal(list.ok,true);assert.deepEqual(JSON.parse(JSON.stringify(list.tabs)),[{tabId:7,hostname:'jira.example'}]);
+  assert.equal(h.calls.messages.length,0,'listing does not contact a controller');
+  assert.equal((await h.send({type:'JIRA_TRIM_DIAGNOSTICS_START',tabId:7},extensionSender)).ok,true);
+  assert.deepEqual(h.calls.messages.map(call=>call.message.type),['JIRA_TRIM_DIAGNOSTICS_PROBE','JIRA_TRIM_DIAGNOSTICS_START']);
+  assert.ok(h.calls.messages.every(call=>call.options.frameId===0));
+  assert.equal(h.calls.injected.length,0);assert.equal(h.calls.writes.length,0);
+});
+test('diagnostic stop/report revalidate permission and document and censor the worker boundary',async()=>{
+  const tabs=[{id:7,url:'https://jira.example/browse/ABC-1'}],h=harness(config(),tabs),target={documentToken:'a'.repeat(32),navigationEpoch:0};
+  let recording=true;
+  h.chrome.runtime.getManifest=()=>({version:'0.3.2'});
+  h.chrome.tabs.sendMessage=async(id,message,options)=>{
+    h.calls.messages.push({id,message,options});if(message.type==='JIRA_TRIM_DIAGNOSTICS_STOP')recording=false;
+    return {ok:true,diagnosticVersion:1,allowed:true,target,recordingToken:'b'.repeat(32),recording,report:{elapsedMs:50,state:{allowed:true,mode:'compact'},secret:'PRIVATE_CANARY',fields:[{type:'PRIVATE_CANARY'}],events:[]}};
+  };
+  const started=await h.send({type:'JIRA_TRIM_DIAGNOSTICS_START',tabId:7},extensionSender);assert.equal(started.ok,true);
+  const stop=await h.send({type:'JIRA_TRIM_DIAGNOSTICS_STOP',capture:started.capture},extensionSender);assert.equal(stop.ok,true);assert.equal(stop.recording,false);
+  const report=await h.send({type:'JIRA_TRIM_DIAGNOSTICS_REPORT',capture:started.capture},extensionSender);assert.equal(report.ok,true);assert.equal(report.report.schemaVersion,1);assert.equal(JSON.stringify(report.report).includes('PRIVATE'),false);
+  h.chrome.permissions.contains=async()=>false;
+  assert.equal((await h.send({type:'JIRA_TRIM_DIAGNOSTICS_REPORT',capture:started.capture},extensionSender)).ok,false);
+  assert.ok(h.calls.messages.some(call=>call.message.type==='JIRA_TRIM_DIAGNOSTICS_DISCARD'));
+  assert.equal(h.calls.injected.length,0);assert.equal(h.calls.writes.length,0);
+});
+for(const race of ['navigation','document','permission'])test('diagnostic report rejects '+race+' during its read fence',async()=>{
+  const tabs=[{id:7,url:'https://jira.example/browse/ABC-1'}],h=harness(config(),tabs),target={documentToken:'a'.repeat(32),navigationEpoch:0};h.chrome.runtime.getManifest=()=>({version:'0.3.2'});
+  h.chrome.tabs.sendMessage=async(id,message)=>{
+    if(message.type==='JIRA_TRIM_DIAGNOSTICS_REPORT'){
+      if(race==='navigation')tabs[0].url='https://jira.example/browse/OTHER-2';
+      if(race==='permission')h.chrome.permissions.contains=async()=>false;
+    }
+    return {ok:true,diagnosticVersion:1,allowed:true,target:race==='document'&&message.type==='JIRA_TRIM_DIAGNOSTICS_REPORT'?{...target,documentToken:'c'.repeat(32)}:target,recordingToken:'b'.repeat(32),report:{}};
+  };
+  const started=await h.send({type:'JIRA_TRIM_DIAGNOSTICS_START',tabId:7},extensionSender);
+  const result=await h.send({type:'JIRA_TRIM_DIAGNOSTICS_REPORT',capture:started.capture},extensionSender);assert.equal(result.ok,false);assert.equal(result.report,undefined);
+});
+// Stateful content stand-in: stale targets/tokens cannot discard a replacement.
+// A held reply is already computed, matching the real transport race.
+function diagnosticInvalidationHarness() {
+  const tabs=[{id:7,url:'https://jira.example/browse/ABC-1'},{id:8,url:'https://jira.example/browse/ABC-2'}],h=harness(config(),tabs),documents=new Map();
+  let generation=0,recording=100,heldReport=null;
+  const hex=value=>value.toString(16).padStart(32,'0');
+  const mount=id=>{const document={target:{documentToken:hex(++generation),navigationEpoch:0},capture:null};documents.set(id,document);return document;};
+  tabs.forEach(tab=>mount(tab.id));h.chrome.runtime.getManifest=()=>({version:'0.3.2'});
+  h.chrome.tabs.sendMessage=async(id,message,options)=>{
+    h.calls.messages.push({id,message:structuredClone(message),options});
+    const document=documents.get(id),tab=tabs.find(tab=>tab.id===id);
+    if(!document || !tab)throw new Error('Synthetic closed document.');
+    const base={ok:true,diagnosticVersion:1,target:structuredClone(document.target)};
+    if(message.type==='JIRA_TRIM_DIAGNOSTICS_PROBE')return {...base,allowed:true};
+    const matches=JSON.stringify(message.expectedTarget)===JSON.stringify(document.target);
+    if(message.type==='JIRA_TRIM_DIAGNOSTICS_START'){
+      if(!matches || message.expectedUrl!==tab.url)return {ok:false,code:'TARGET_CHANGED'};
+      document.capture={recordingToken:hex(++recording),recording:true};
+    } else if(!matches || message.recordingToken!==document.capture?.recordingToken)return {ok:false,code:'TARGET_CHANGED'};
+    if(message.type==='JIRA_TRIM_DIAGNOSTICS_DISCARD'){document.capture=null;return base;}
+    if(message.type==='JIRA_TRIM_DIAGNOSTICS_STOP')document.capture.recording=false;
+    const result={...base,...structuredClone(document.capture),report:{state:{allowed:true,mode:'compact'},events:[],fields:[]}};
+    if(message.type==='JIRA_TRIM_DIAGNOSTICS_REPORT' && heldReport){const gate=heldReport;heldReport=null;gate.enter();await gate.released;}
+    return result;
+  };
+  return {...h,tabs,documents,mount,holdReport(){
+    let enter,release;const entered=new Promise(resolve=>enter=resolve),released=new Promise(resolve=>release=resolve);
+    heldReport={enter,released};return {entered,release};
+  }};
+}
+for(const scenario of ['navigation other tab','close other tab','navigation same tab new document','loading same tab new recording'])test('diagnostic tab invalidation preserves queued replacement after '+scenario,async()=>{
+  const h=diagnosticInvalidationHarness(),old=await h.send({type:'JIRA_TRIM_DIAGNOSTICS_START',tabId:7},extensionSender);
+  assert.equal(old.ok,true);assert.equal((await h.send({type:'JIRA_TRIM_DIAGNOSTICS_STOP',capture:old.capture},extensionSender)).ok,true);
+  const gate=h.holdReport(),oldRead=h.send({type:'JIRA_TRIM_DIAGNOSTICS_REPORT',capture:old.capture},extensionSender);await gate.entered;
+  const newTab=scenario.includes('same tab')?7:8,newStart=h.send({type:'JIRA_TRIM_DIAGNOSTICS_START',tabId:newTab},extensionSender);
+  if(scenario.startsWith('close')){h.tabs.splice(h.tabs.findIndex(tab=>tab.id===7),1);h.listeners.tabRemoved(7);}
+  else if(scenario.startsWith('loading'))h.listeners.tabUpdated(7,{status:'loading'});
+  else {h.tabs[0].url='https://jira.example/browse/ABC-3';if(newTab===7)h.mount(7);h.listeners.tabUpdated(7,{url:h.tabs[0].url});}
+  gate.release();const oldResult=await oldRead,started=await newStart;
+  assert.equal(oldResult.ok,scenario.startsWith('loading'),'the exact old read fence still applies');
+  if(!oldResult.ok)assert.equal(oldResult.code,'TARGET_CHANGED');
+  assert.equal(started.ok,true,'the legitimate queued replacement Start must succeed');
+  assert.notEqual(started.capture.recordingToken,old.capture.recordingToken);
+  // LIST is queued after the event, so this is an explicit drain barrier.
+  assert.equal((await h.send({type:'JIRA_TRIM_DIAGNOSTICS_LIST'},extensionSender)).ok,true);
+  assert.equal(h.calls.messages.filter(call=>call.message.type==='JIRA_TRIM_DIAGNOSTICS_DISCARD' && call.message.recordingToken===started.capture.recordingToken).length,0,'old event must not discard the new session, even in the same tab/document');
+  const report=await h.send({type:'JIRA_TRIM_DIAGNOSTICS_REPORT',capture:started.capture},extensionSender);
+  assert.equal(report.ok,true);assert.equal(report.recording,true);assert.equal(h.documents.get(newTab).capture.recordingToken,started.capture.recordingToken);
+  assert.equal(h.calls.injected.length,0);assert.equal(h.calls.writes.length,0);assert.ok(h.calls.messages.every(call=>call.message.type.startsWith('JIRA_TRIM_DIAGNOSTICS_') && call.options.frameId===0));
+});
+for(const event of ['navigation','loading','close'])for(const state of ['recording','stopped'])test('diagnostic tab invalidation discards current '+state+' target on '+event,async()=>{
+  const h=diagnosticInvalidationHarness(),started=await h.send({type:'JIRA_TRIM_DIAGNOSTICS_START',tabId:7},extensionSender);assert.equal(started.ok,true);
+  if(state==='stopped')assert.equal((await h.send({type:'JIRA_TRIM_DIAGNOSTICS_STOP',capture:started.capture},extensionSender)).ok,true);
+  if(event==='close'){h.tabs.splice(0,1);h.listeners.tabRemoved(7);}
+  else if(event==='navigation'){h.tabs[0].url='https://jira.example/browse/ABC-3';h.listeners.tabUpdated(7,{url:h.tabs[0].url});}
+  else h.listeners.tabUpdated(7,{status:'loading'});
+  await h.send({type:'JIRA_TRIM_DIAGNOSTICS_LIST'},extensionSender);
+  const discarded=h.calls.messages.filter(call=>call.message.type==='JIRA_TRIM_DIAGNOSTICS_DISCARD');
+  assert.equal(discarded.length,1);assert.equal(discarded[0].id,7);assert.equal(discarded[0].message.recordingToken,started.capture.recordingToken);
+  assert.deepEqual(discarded[0].message.expectedTarget,started.capture.target);
+  assert.equal((await h.send({type:'JIRA_TRIM_DIAGNOSTICS_REPORT',capture:started.capture},extensionSender)).ok,false);
+});
+test('diagnostic tab invalidation survives a queued STOP mutating the exact current session',async()=>{
+  const h=diagnosticInvalidationHarness(),started=await h.send({type:'JIRA_TRIM_DIAGNOSTICS_START',tabId:7},extensionSender);assert.equal(started.ok,true);
+  const gate=h.holdReport(),read=h.send({type:'JIRA_TRIM_DIAGNOSTICS_REPORT',capture:started.capture},extensionSender);await gate.entered;
+  const stopped=h.send({type:'JIRA_TRIM_DIAGNOSTICS_STOP',capture:started.capture},extensionSender);
+  h.listeners.tabUpdated(7,{status:'loading'});gate.release();assert.equal((await read).ok,true);assert.equal((await stopped).recording,false);
+  await h.send({type:'JIRA_TRIM_DIAGNOSTICS_LIST'},extensionSender);
+  assert.equal(h.documents.get(7).capture,null,'recording flag mutation does not change session identity');
+  assert.equal(h.calls.messages.filter(call=>call.message.type==='JIRA_TRIM_DIAGNOSTICS_DISCARD').length,1);
+});
 async function setConfig(h,config){
   const expectedConfig=structuredClone((await h.send({type:'JIRA_TRIM_GET_CONFIG'},extensionSender)).config);
   return h.send({type:'JIRA_TRIM_SET_CONFIG',config,expectedConfig},extensionSender);

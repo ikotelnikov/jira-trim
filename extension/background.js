@@ -71,9 +71,76 @@ function routeActive(message) {
   };
   const result=routing.then(run);routing=result.catch(()=>{});return result;
 }
+// Diagnostics never use routeActive: its state handshake deliberately refreshes.
+let diagnosticSession=null, diagnosticQueue=Promise.resolve();
+const diagnosticFailure=code=>({ok:false,code,error:code==='RELOAD_REQUIRED'?'Reload this Jira tab to enable diagnostics.':'Diagnostics unavailable. Select an approved tab and start again.'});
+async function diagnosticTab(id) {
+  if(!Number.isInteger(id))return null;
+  try {const tab=await chrome.tabs.get(id),site=tab && await allowedSite(await readConfig(),tab.url);return site?{tab,site}:null;}catch{return null;}
+}
+function diagnosticTarget(left,right){return !!left && !!right && left.documentToken===right.documentToken && left.navigationEpoch===right.navigationEpoch;}
+async function discardDiagnostics() {
+  const previous=diagnosticSession;diagnosticSession=null;
+  if(previous)try {await chrome.tabs.sendMessage(previous.tabId,{type:'JIRA_TRIM_DIAGNOSTICS_DISCARD',protocolVersion:2,expectedTarget:previous.target,recordingToken:previous.recordingToken},{frameId:0});}catch{/* Document may have gone away. */}
+}
+async function diagnosticRoute(message) {
+  if(message.type==='JIRA_TRIM_DIAGNOSTICS_LIST') {
+    const tabs=[];
+    for(const tab of await chrome.tabs.query({}))if(Number.isInteger(tab.id) && await allowedSite(await readConfig(),tab.url))tabs.push({tabId:tab.id,hostname:new URL(tab.url).hostname});
+    return {ok:true,tabs};
+  }
+  if(message.type==='JIRA_TRIM_DIAGNOSTICS_START') {
+    if(diagnosticSession?.recording)return diagnosticFailure('RECORDING_EXISTS');
+    if(diagnosticSession)await discardDiagnostics();
+    const requested=await diagnosticTab(message.tabId);if(!requested)return diagnosticFailure('NOT_ALLOWED');
+    let probe;
+    try {probe=await chrome.tabs.sendMessage(message.tabId,{type:'JIRA_TRIM_DIAGNOSTICS_PROBE',protocolVersion:2},{frameId:0});}catch{return diagnosticFailure('RELOAD_REQUIRED');}
+    if(!probe?.ok || probe.diagnosticVersion!==1 || !probe.allowed || !/^[a-f0-9]{32}$/.test(probe.target?.documentToken) || !Number.isInteger(probe.target?.navigationEpoch))return diagnosticFailure('RELOAD_REQUIRED');
+    const live=await diagnosticTab(message.tabId);
+    if(!live || live.tab.url!==requested.tab.url || live.site.id!==requested.site.id)return diagnosticFailure('TARGET_CHANGED');
+    let started;
+    try {started=await chrome.tabs.sendMessage(message.tabId,{type:message.type,protocolVersion:2,expectedTarget:probe.target,expectedUrl:requested.tab.url},{frameId:0});}catch{return diagnosticFailure('RELOAD_REQUIRED');}
+    if(!started?.ok || started.diagnosticVersion!==1 || !diagnosticTarget(probe.target,started.target) || !/^[a-f0-9]{32}$/.test(started.recordingToken))return diagnosticFailure('RELOAD_REQUIRED');
+    diagnosticSession={tabId:message.tabId,url:requested.tab.url,siteId:requested.site.id,target:probe.target,recordingToken:started.recordingToken,recording:true};
+    const after=await diagnosticTab(message.tabId);
+    if(!after || after.tab.url!==requested.tab.url || after.site.id!==requested.site.id){await discardDiagnostics();return diagnosticFailure('TARGET_CHANGED');}
+    return {ok:true,recording:true,durationMs:30000,capture:{tabId:diagnosticSession.tabId,target:diagnosticSession.target,recordingToken:diagnosticSession.recordingToken}};
+  }
+  if(!['JIRA_TRIM_DIAGNOSTICS_STOP','JIRA_TRIM_DIAGNOSTICS_REPORT'].includes(message.type))return diagnosticFailure('UNKNOWN_REQUEST');
+  // The trusted Settings page keeps the opaque handle in memory so an MV3
+  // worker suspension cannot lose access to a still-live document recording.
+  const handle=message.capture;
+  if(!diagnosticSession && Number.isInteger(handle?.tabId) && /^[a-f0-9]{32}$/.test(handle?.target?.documentToken) && Number.isInteger(handle?.target?.navigationEpoch) && /^[a-f0-9]{32}$/.test(handle?.recordingToken)) {
+    const live=await diagnosticTab(handle.tabId);
+    if(live)diagnosticSession={tabId:handle.tabId,target:{documentToken:handle.target.documentToken,navigationEpoch:handle.target.navigationEpoch},recordingToken:handle.recordingToken,url:live.tab.url,siteId:live.site.id};
+  }
+  const session=diagnosticSession;if(!session)return diagnosticFailure('NO_RECORDING');
+  if(handle && (handle.tabId!==session.tabId || handle.recordingToken!==session.recordingToken || !diagnosticTarget(handle.target,session.target)))return diagnosticFailure('TARGET_CHANGED');
+  const before=await diagnosticTab(session.tabId);
+  if(!before || before.tab.url!==session.url || before.site.id!==session.siteId){await discardDiagnostics();return diagnosticFailure('TARGET_CHANGED');}
+  let result;
+  try {result=await chrome.tabs.sendMessage(session.tabId,{type:message.type,protocolVersion:2,expectedTarget:session.target,recordingToken:session.recordingToken},{frameId:0});}catch{await discardDiagnostics();return diagnosticFailure('RELOAD_REQUIRED');}
+  const after=await diagnosticTab(session.tabId);
+  if(!after || after.tab.url!==session.url || after.site.id!==session.siteId || !result?.ok || result.diagnosticVersion!==1 || !diagnosticTarget(result.target,session.target) || result.recordingToken!==session.recordingToken){await discardDiagnostics();return diagnosticFailure('TARGET_CHANGED');}
+  session.recording=result.recording===true;
+  // Only this reconstructed whitelist crosses back to Settings, never raw DOM
+  // strings or extra properties supplied by the isolated controller.
+  return {ok:true,recording:session.recording,report:Core.censorDiagnosticReport(result.report,{manifestVersion:chrome.runtime.getManifest().version})};
+}
+async function invalidateDiagnostics(){
+  if(!diagnosticSession)return;
+  const live=await diagnosticTab(diagnosticSession.tabId);
+  if(diagnosticSession && (!live || live.tab.url!==diagnosticSession.url || live.site.id!==diagnosticSession.siteId))await discardDiagnostics();
+}
+function queueDiagnosticWork(work){const result=diagnosticQueue.then(work);diagnosticQueue=result.catch(()=>{});return result;}
+function queueDiagnostics(message){return queueDiagnosticWork(()=>diagnosticRoute(message)).catch(()=>diagnosticFailure('UNAVAILABLE'));}
 async function handle(message,sender) {
   if (!message || typeof message.type !== 'string') throw new Error('Invalid request.');
   if(message.protocolVersion!==2 || message.type==='JIRA_TRIM_SAVE_RULES')return upgrade();
+  if(message.type.startsWith('JIRA_TRIM_DIAGNOSTICS_')) {
+    if(sender.id!==chrome.runtime.id || sender.url!==chrome.runtime.getURL('options.html'))return diagnosticFailure('INVALID_SENDER');
+    return queueDiagnostics(message);
+  }
   if(routedTypes.includes(message.type)){if(!extensionSender(sender))throw new Error('Access is restricted to the extension.');return routeActive(message);}
   await ready;
   if(message.type==='JIRA_TRIM_STATE_CHANGED'){if(!contentSender(sender))throw new Error('Invalid sender.');await broadcastState();return {ok:true};}
@@ -145,10 +212,18 @@ function syncSites() {
   };
   const result=syncing.then(run); syncing=result.catch(console.error); return result;
 }
-chrome.storage.onChanged.addListener((changes,area)=>{if(area==='local'&&changes[KEY]) syncSites().catch(console.error);});
+chrome.storage.onChanged.addListener((changes,area)=>{if(area==='local'&&changes[KEY]) {queueDiagnosticWork(invalidateDiagnostics).catch(()=>{});syncSites().catch(console.error);}});
 chrome.commands.onCommand.addListener(command=>{if(command==='cycle-mode')return routeActive({type:'JIRA_TRIM_CYCLE_MODE'}).catch(console.error);});
 chrome.permissions.onAdded.addListener(()=>syncSites().catch(console.error));
-chrome.permissions.onRemoved.addListener(()=>syncSites().catch(console.error));
+chrome.permissions.onRemoved.addListener(()=>{queueDiagnosticWork(invalidateDiagnostics).catch(()=>{});return syncSites().catch(console.error);});
+chrome.tabs.onUpdated?.addListener((id,change)=>{
+  const session=diagnosticSession;
+  if(session?.tabId===id && (change.url || change.status==='loading'))queueDiagnosticWork(()=>{if(diagnosticSession===session)return discardDiagnostics();}).catch(()=>{});
+});
+chrome.tabs.onRemoved?.addListener(id=>{
+  const session=diagnosticSession;
+  if(session?.tabId===id)queueDiagnosticWork(()=>{if(diagnosticSession===session)return discardDiagnostics();}).catch(()=>{});
+});
 chrome.runtime.onStartup.addListener(()=>syncSites().catch(console.error));
 chrome.runtime.onInstalled.addListener(async details=>{
   if(details.reason==='install') await chrome.runtime.openOptionsPage();
