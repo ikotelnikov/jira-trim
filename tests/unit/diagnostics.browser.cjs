@@ -1,6 +1,6 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict');
-const {chromium}=require('@playwright/test'),path=require('node:path'),fs=require('node:fs');
+const {chromium,expect}=require('@playwright/test'),path=require('node:path'),fs=require('node:fs');
 const ext=path.join(__dirname,'../../extension');let browser;
 test('real unpacked Settings Start/Stop/Download uses only passive controller messages',async()=>{
   const fsp=require('node:fs/promises'),http=require('node:http');
@@ -9,8 +9,8 @@ test('real unpacked Settings Start/Stop/Download uses only passive controller me
   const base='http://127.0.0.1:'+server.address().port,profile=await fsp.mkdtemp(path.join(process.env.TMPDIR,'jira-trim-diag-real-')),testExt=path.join(profile,'extension');let context;
   try{
     await fsp.cp(ext,testExt,{recursive:true});const manifest=JSON.parse(await fsp.readFile(path.join(testExt,'manifest.json'),'utf8'));manifest.host_permissions=[base+'/*'];await fsp.writeFile(path.join(testExt,'manifest.json'),JSON.stringify(manifest));
-    context=await chromium.launchPersistentContext(path.join(profile,'browser'),{headless:true,executablePath:process.env.CHROMIUM_PATH,args:['--no-sandbox','--disable-extensions-except='+testExt,'--load-extension='+testExt]});
-    const worker=context.serviceWorkers()[0]||await context.waitForEvent('serviceworker'),id=new URL(worker.url()).host,options=await context.newPage(),optionsURL='chrome-extension://'+id+'/options.html';
+    context=await chromium.launchPersistentContext(path.join(profile,'browser'),{headless:true,channel:'chromium',executablePath:process.env.CHROMIUM_PATH,args:['--no-sandbox','--disable-extensions-except='+testExt,'--load-extension='+testExt]});
+    const worker=context.serviceWorkers()[0]||await context.waitForEvent('serviceworker',{timeout:15000}),id=new URL(worker.url()).host,options=await context.newPage(),optionsURL='chrome-extension://'+id+'/options.html';
     try{await options.goto(optionsURL);}catch(error){if(options.url()!==optionsURL)throw error;}
     await options.getByTestId('trim-base-url').waitFor();await options.getByTestId('trim-base-url').fill(base);await options.getByTestId('trim-add-site').click();await options.getByTestId('trim-site-enable').waitFor();
     const page=await context.newPage();await page.goto(base+'/browse/PRIVATE_URL-1');await page.locator('#jira-trim-style').waitFor({state:'attached'});
@@ -64,9 +64,9 @@ test('constant-value cosmetic churn records classifier alternation without fixin
     await field.waitFor({state:'hidden'});
     await field.evaluate(node=>{const span=document.createElement('span');span.id='cosmetic';node.append(span);});
     await field.waitFor({state:'visible'});
-    await page.waitForFunction(async()=>((await readDiagnostic('REPORT')).report?.events||[]).some(event=>event.kind==='field' && event.classification==='filled'));
+    await expect.poll(()=>page.evaluate(async()=>((await readDiagnostic('REPORT')).report?.events||[]).some(event=>event.kind==='field' && event.classification==='filled'))).toBe(true);
     await field.locator('#cosmetic').evaluate(node=>node.remove());await field.waitFor({state:'hidden'});
-    await page.waitForFunction(async()=>((await readDiagnostic('REPORT')).report?.events||[]).some(event=>event.kind==='field' && event.classification==='empty'));
+    await expect.poll(()=>page.evaluate(async()=>((await readDiagnostic('REPORT')).report?.events||[]).some(event=>event.kind==='field' && event.classification==='empty'))).toBe(true);
     const report=await page.evaluate(async()=>{await readDiagnostic('STOP');return (await readDiagnostic('REPORT')).report;});
     const classified=report.events.filter(event=>event.kind==='field').map(event=>event.classification);
     assert.ok(classified.includes('filled'));assert.ok(classified.includes('empty'));
