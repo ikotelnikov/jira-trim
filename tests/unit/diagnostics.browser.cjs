@@ -3,11 +3,12 @@ const test=require('node:test'),assert=require('node:assert/strict');
 const {chromium,expect}=require('@playwright/test'),path=require('node:path'),fs=require('node:fs');
 const ext=path.join(__dirname,'../../extension');let browser;
 test('real unpacked Settings Start/Stop/Download uses only passive controller messages',async()=>{
-  const fsp=require('node:fs/promises'),http=require('node:http');
+  const fsp=require('node:fs/promises'),http=require('node:http'),os=require('node:os');
   const server=http.createServer((request,response)=>{response.setHeader('content-type','text/html');response.end('<!doctype html><main><article><section data-testid="work-item-field.text.PRIVATE_FIELD.unpinned-field"><label data-testid="PRIVATE.label">PRIVATE_LABEL</label><p>PRIVATE_VALUE</p></section></article></main>');});
-  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
-  const base='http://127.0.0.1:'+server.address().port,profile=await fsp.mkdtemp(path.join(process.env.TMPDIR,'jira-trim-diag-real-')),testExt=path.join(profile,'extension');let context;
+  const profile=await fsp.mkdtemp(path.join(process.env.TMPDIR||os.tmpdir(),'jira-trim-diag-real-')),testExt=path.join(profile,'extension');let context;
   try{
+    await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
+    const base='http://127.0.0.1:'+server.address().port;
     await fsp.cp(ext,testExt,{recursive:true});const manifest=JSON.parse(await fsp.readFile(path.join(testExt,'manifest.json'),'utf8'));manifest.host_permissions=[base+'/*'];await fsp.writeFile(path.join(testExt,'manifest.json'),JSON.stringify(manifest));
     context=await chromium.launchPersistentContext(path.join(profile,'browser'),{headless:true,channel:'chromium',executablePath:process.env.CHROMIUM_PATH,args:['--no-sandbox','--disable-extensions-except='+testExt,'--load-extension='+testExt]});
     const worker=context.serviceWorkers()[0]||await context.waitForEvent('serviceworker',{timeout:15000}),id=new URL(worker.url()).host,options=await context.newPage(),optionsURL='chrome-extension://'+id+'/options.html';
