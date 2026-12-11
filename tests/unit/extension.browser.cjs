@@ -33,7 +33,7 @@ test('real unpacked extension edits, reloads and restores on a test-granted synt
     const page=await context.newPage();await page.goto(base+'/browse/TEST-1');
     await page.bringToFront();
     // Use the popup's exact active-tab message via an extension page.
-    const result=await options.evaluate(()=>chrome.runtime.sendMessage({type:'JIRA_TRIM_EDIT'}));
+    const result=await options.evaluate(()=>chrome.runtime.sendMessage({type:'JIRA_TRIM_EDIT',protocolVersion:2}));
     assert.equal(result.ok,true,JSON.stringify(result));
     await page.getByTestId('trim-toolbar').waitFor();
     await page.getByTestId('work-item-field.rich-text.environment.unpinned-field.label').click();
@@ -41,7 +41,7 @@ test('real unpacked extension edits, reloads and restores on a test-granted synt
     await page.getByTestId('trim-save').click();
     await page.getByTestId('trim-toolbar').waitFor({state:'detached'});
     const saved=await worker.evaluate(()=>chrome.storage.local.get('jiraTrimConfig'));
-    assert.equal(saved.jiraTrimConfig.sites[0].rules.length,1);
+    assert.equal(saved.jiraTrimConfig.sites[0].profiles.compact.rules.length,1);
     await page.reload();await page.waitForTimeout(300);
     assert.equal(await page.locator('.field-shell').isVisible(),false);
     await options.getByTestId('trim-site-enable').uncheck();

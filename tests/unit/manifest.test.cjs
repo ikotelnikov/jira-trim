@@ -13,3 +13,8 @@ test('unpacked MV3 manifest grants no default host access and references real en
   const background=fs.readFileSync(path.join(ext,manifest.background.service_worker),'utf8');
   assert.match(background,/'core.js','dom.js','editor.js','content.js'/);
 });
+test('native cycle-mode suggests Alt+Q without global scope',()=>{
+ const manifest=JSON.parse(fs.readFileSync(path.join(ext,'manifest.json'),'utf8'));
+ assert.deepEqual(manifest.commands?.['cycle-mode']?.suggested_key,{default:'Alt+Q'});
+ assert.equal(manifest.commands['cycle-mode'].global,undefined);
+});

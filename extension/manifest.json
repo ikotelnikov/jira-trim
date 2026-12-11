@@ -1,12 +1,13 @@
 {
   "manifest_version": 3,
   "name": "Jira Trim",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Hide Jira clutter only in your browser. Local rules, explicit site approval, no telemetry.",
   "permissions": ["storage", "scripting", "activeTab"],
   "optional_host_permissions": ["http://*/*", "https://*/*"],
   "background": {"service_worker": "background.js"},
   "action": {"default_title": "Jira Trim", "default_popup": "popup.html"},
   "options_page": "options.html",
+  "commands": {"cycle-mode":{"suggested_key":{"default":"Alt+Q"},"description":"Cycle Jira Trim modes"}},
   "content_security_policy": {"extension_pages": "script-src 'self'; object-src 'none'; connect-src 'none'"}
 }

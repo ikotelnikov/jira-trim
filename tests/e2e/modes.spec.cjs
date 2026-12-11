@@ -1,0 +1,232 @@
+const {test,expect,chromium}=require('@playwright/test');
+const fs=require('node:fs/promises');
+const path=require('node:path');
+const os=require('node:os');
+const {execFileSync}=require('node:child_process');
+const base='http://127.0.0.1:4179';
+const legacyCommit='42ca25c8cde9b1be6f366f9d69a6130c7506e5e9';
+const launch=async(profile,ext)=>chromium.launchPersistentContext(path.join(profile,'browser'),{
+ headless:true,channel:'chromium',executablePath:process.env.CHROMIUM_PATH,
+ viewport:{width:1440,height:1100},args:['--no-sandbox','--disable-extensions-except='+ext,'--load-extension='+ext],
+});
+async function grantFixture(ext){
+ const file=path.join(ext,'manifest.json');const manifest=JSON.parse(await fs.readFile(file,'utf8'));
+ // Test-only origin grant; not the distributable or native permission approval.
+ manifest.host_permissions=[base+'/*'];await fs.writeFile(file,JSON.stringify(manifest));
+}
+const workerFor=async context=>context.serviceWorkers()[0]||await context.waitForEvent('serviceworker');
+
+test('real upgrade keeps legacy rules only in Compact, starts Custom empty and preserves extension identity',async()=>{
+ test.setTimeout(90000);
+ const profile=await fs.mkdtemp(path.join(process.env.TMPDIR||os.tmpdir(),'jira-trim-upgrade-'));
+ let context;
+ try{
+  const ext=path.join(profile,'extension');
+  // Use the actually released old runtime, not a fictional old-schema transport.
+  const paths=execFileSync('git',['ls-tree','-r','--name-only',legacyCommit,'--','extension'],{encoding:'utf8'}).trim().split('\n');
+  for(const file of paths){const target=path.join(profile,file);await fs.mkdir(path.dirname(target),{recursive:true});await fs.writeFile(target,execFileSync('git',['show',legacyCommit+':'+file]));}
+  await grantFixture(ext);context=await launch(profile,ext);
+  let worker=await workerFor(context);const oldId=new URL(worker.url()).host;
+  const rules=[
+   {id:'retained-customer',enabled:true,label:'Customer ID',mode:'block',locator:{kind:'testid',value:'work-item-field.rich-text.customfield_10191.unpinned-field'},ancestors:0},
+   {id:'retained-analysis',enabled:false,label:'Impact Analysis',mode:'block',locator:{kind:'testid',value:'work-item-field.rich-text.customfield_10230.unpinned-field'},ancestors:0,condition:'empty'},
+  ];
+  const legacy={version:1,sites:[{id:'retained-site',baseUrl:base,enabled:true,scope:'issues',rules}]};
+  await worker.evaluate(value=>chrome.storage.local.set({jiraTrimConfig:value}),legacy);
+  // Overwrite the same installed folder, then perform Chrome's explicit extension reload.
+  // Restarting the browser alone may retain the released worker's importScripts cache.
+  await fs.cp(path.resolve('extension'),ext,{recursive:true});await grantFixture(ext);
+  const manager=await context.newPage();await manager.goto('chrome://extensions');
+  const item=manager.locator('extensions-item[id="'+oldId+'"]');
+  const developerMode=manager.locator('extensions-toolbar #devMode');
+  await expect(developerMode).toBeVisible();
+  if(!await developerMode.evaluate(toggle=>toggle.checked))await developerMode.click();
+  await expect.poll(()=>developerMode.evaluate(toggle=>toggle.checked)).toBe(true);
+  await expect(item.locator('#dev-reload-button')).toBeVisible();
+  const replacement=context.waitForEvent('serviceworker',{predicate:next=>next!==worker&&new URL(next.url()).host===oldId});
+  await item.locator('#dev-reload-button').click();
+  worker=await replacement;
+  expect(new URL(worker.url()).host).toBe(oldId);
+  await expect.poll(()=>worker.evaluate(()=>globalThis.JiraTrimCore?.emptyConfig().version)).toBe(2);
+  await expect.poll(async()=>worker.evaluate(async()=> (await chrome.storage.local.get('jiraTrimConfig')).jiraTrimConfig?.version)).toBe(2);
+  const config=await worker.evaluate(async()=> (await chrome.storage.local.get('jiraTrimConfig')).jiraTrimConfig);
+  expect(config.sites[0].id).toBe('retained-site');
+  expect(config.sites[0].profiles.compact.rules).toEqual(rules);
+  expect(config.sites[0].profiles.custom.rules).toEqual([]);
+  expect(config.sites[0]).not.toHaveProperty('rules');
+  expect(config.sites[0].profiles.compact.rules[0]).not.toHaveProperty('condition');
+  const page=await context.newPage();await page.goto(base+'/browse/DEMO-42');
+  await expect(page.getByTestId('work-item-field.rich-text.customfield_10191.unpinned-field')).toBeHidden();
+  // Automatic Compact behavior reaches fields that were never manually added.
+  await expect(page.getByTestId('work-item-field.rich-text.environment.unpinned-field')).toBeHidden();
+  const options=await context.newPage();const url='chrome-extension://'+oldId+'/options.html';
+  try{await options.goto(url);}catch(error){if(options.url()!==url)throw error;}
+  await expect(options.getByTestId('trim-sites')).toContainText(base);
+ }finally{await context?.close();await fs.rm(profile,{recursive:true,force:true});}
+});
+
+async function withModes(run){
+ const profile=await fs.mkdtemp(path.join(process.env.TMPDIR||os.tmpdir(),'jira-trim-modes-'));let context;
+ try{
+  const ext=path.join(profile,'extension');await fs.cp(path.resolve('extension'),ext,{recursive:true});await grantFixture(ext);
+  context=await launch(profile,ext);const worker=await workerFor(context),id=new URL(worker.url()).host;
+  const options=await context.newPage(),url='chrome-extension://'+id+'/options.html';
+  try{await options.goto(url);}catch(error){if(options.url()!==url)throw error;}
+  await options.getByTestId('trim-base-url').fill(base);await options.getByTestId('trim-add-site').click();
+  await expect(options.getByTestId('trim-site-enable')).toBeChecked();
+  const page=await context.newPage();await page.goto(base+'/browse/DEMO-42');
+  const send=async(type,extra={})=>{await page.bringToFront();const result=await options.evaluate(payload=>chrome.runtime.sendMessage({...payload,protocolVersion:2}),{type,...extra});expect(result.ok,JSON.stringify(result)).toBe(true);return result;};
+  const config=()=>worker.evaluate(async()=> (await chrome.storage.local.get('jiraTrimConfig')).jiraTrimConfig);
+  const choose=async mode=>{const suffix=mode==='showAll'?'show-all':mode;await page.getByTestId('trim-mode-'+suffix).click();await expect(page.getByTestId('trim-mode-'+suffix)).toHaveAttribute('aria-selected','true');};
+  const save=async()=>{await page.getByTestId('trim-save').click();await expect(page.getByTestId('trim-toolbar')).toHaveCount(0);};
+  await run({context,worker,id,options,page,send,config,choose,save});
+ }finally{await context?.close();await fs.rm(profile,{recursive:true,force:true});}
+}
+const impact=page=>page.getByTestId('work-item-field.rich-text.customfield_10230.unpinned-field');
+const customer=page=>page.getByTestId('work-item-field.rich-text.customfield_10191.unpinned-field');
+const coding=page=>page.getByTestId('work-item-deeplink-button.button');
+
+test('Compact automatically handles the exact None read view; Custom and Show all keep unlisted fields',async()=>withModes(async({page,send,config})=>{
+ await expect(impact(page)).toBeHidden();expect((await send('JIRA_TRIM_GET_ACTIVE_STATE')).mode).toBe('compact');
+ expect((await config()).sites[0].profiles).toEqual({compact:{rules:[]},custom:{rules:[]}});
+ await send('JIRA_TRIM_SET_MODE',{mode:'custom'});await expect(impact(page)).toBeVisible();
+ await send('JIRA_TRIM_SET_MODE',{mode:'compact'});await expect(impact(page)).toBeHidden();
+ const value=impact(page).locator('.value');
+ for(const text of ['1','None','0','false']){
+  await value.evaluate((el,text)=>{const content=document.createElement('div');content.dataset.testid='issue-internal-fields.text-area.text-content-area';content.textContent=text;el.replaceChildren(content);},text);
+  await expect(impact(page)).toBeVisible();
+ }
+ await value.evaluate(el=>{const placeholder=document.createElement('span');placeholder.textContent='None';el.replaceChildren(placeholder);});
+ await expect(impact(page)).toBeHidden();
+ await send('JIRA_TRIM_SET_MODE',{mode:'showAll'});await expect(impact(page)).toBeVisible();
+ expect((await config()).sites[0].profiles).toEqual({compact:{rules:[]},custom:{rules:[]}});
+ await page.reload();await expect(impact(page)).toBeHidden();expect((await send('JIRA_TRIM_GET_ACTIVE_STATE')).mode).toBe('compact');
+}));
+
+test('both mode lists survive selection carryover, Undo, atomic Done and Cancel without cross-profile loss',async({},testInfo)=>withModes(async({page,send,config,choose,save})=>{
+ await send('JIRA_TRIM_EDIT');await expect(page.getByTestId('trim-toolbar')).toBeVisible();
+ await customer(page).locator('label').click();await page.getByTestId('trim-hide-block').click();await expect(customer(page)).toBeHidden();
+ await choose('custom');await expect(customer(page)).toBeVisible();
+ await coding(page).locator('span').last().click();await page.getByTestId('trim-hide-block').click();await expect(coding(page)).toBeHidden();
+ await choose('showAll');await expect(customer(page)).toBeVisible();await expect(coding(page)).toBeVisible();await expect(impact(page)).toBeVisible();
+ await impact(page).locator('label').click();await choose('compact');
+ await expect(page.getByTestId('trim-selected')).toContainText('Impact Analysis');
+ await page.getByTestId('trim-hide-block').click();await page.getByTestId('trim-undo').click();
+ await impact(page).locator('.value').evaluate(el=>{const content=document.createElement('div');content.dataset.testid='issue-internal-fields.text-area.text-content-area';content.textContent='1';el.replaceChildren(content);});
+ await expect(impact(page)).toBeVisible();
+ await page.screenshot({path:testInfo.outputPath('compact-editor.png'),fullPage:true});
+ await choose('custom');await page.screenshot({path:testInfo.outputPath('custom-editor.png'),fullPage:true});
+ await save();const stored=(await config()).sites[0].profiles;
+ expect(stored.compact.rules).toHaveLength(1);expect(stored.custom.rules).toHaveLength(1);
+ expect(stored.compact.rules[0].locator.value).toBe('work-item-field.rich-text.customfield_10191.unpinned-field');
+ expect(stored.custom.rules[0].locator.value).toBe('work-item-deeplink-button.button');
+ await send('JIRA_TRIM_SET_MODE',{mode:'compact'});await expect(customer(page)).toBeHidden();await expect(coding(page)).toBeVisible();
+ await send('JIRA_TRIM_SET_MODE',{mode:'custom'});await expect(customer(page)).toBeVisible();await expect(coding(page)).toBeHidden();
+ await send('JIRA_TRIM_EDIT');await choose('compact');await page.getByRole('button',{name:'Restore Customer ID',exact:true}).click();
+ await choose('custom');await page.getByRole('button',{name:'Restore '+stored.custom.rules[0].label,exact:true}).click();
+ await choose('showAll');await page.getByTestId('trim-cancel').click();
+ expect((await config()).sites[0].profiles).toEqual(stored);
+ await send('JIRA_TRIM_SET_MODE',{mode:'compact'});await expect(customer(page)).toBeHidden();
+ await send('JIRA_TRIM_SET_MODE',{mode:'custom'});await expect(coding(page)).toBeHidden();
+}));
+
+test('popup document reflects authoritative mode changes and rapid cycling; tabs and SPA defaults stay independent',async({},testInfo)=>withModes(async({context,id,page,send})=>{
+ const popup=await context.newPage();await popup.goto('chrome-extension://'+id+'/popup.html');
+ await page.bringToFront();await popup.reload();await expect(popup.getByTestId('trim-current-mode')).toContainText('Compact');
+ // This is the actual popup document's DOM handler without activating its test tab.
+ await popup.getByTestId('trim-mode-custom').evaluate(button=>button.click());
+ await expect(popup.getByTestId('trim-mode-custom')).toHaveAttribute('aria-selected','true');await expect(impact(page)).toBeVisible();
+ await send('JIRA_TRIM_EDIT');await page.getByTestId('trim-mode-show-all').click();
+ await expect(popup.getByTestId('trim-mode-show-all')).toHaveAttribute('aria-selected','true');
+ const revision=(await send('JIRA_TRIM_GET_ACTIVE_STATE')).revision;
+ await popup.getByTestId('trim-mode-cycle').evaluate(button=>{button.click();button.click();button.click();});
+ await expect.poll(async()=> (await send('JIRA_TRIM_GET_ACTIVE_STATE')).revision).toBeGreaterThanOrEqual(revision+3);
+ await expect(popup.getByTestId('trim-mode-show-all')).toHaveAttribute('aria-selected','true');
+ await page.getByTestId('trim-cancel').click();await send('JIRA_TRIM_SET_MODE',{mode:'custom'});
+ const second=await context.newPage();await second.goto(base+'/browse/DEMO-43');await expect(impact(second)).toBeHidden();await expect(impact(page)).toBeVisible();
+ await page.bringToFront();expect((await send('JIRA_TRIM_GET_ACTIVE_STATE')).mode).toBe('custom');
+ await page.locator('#next-issue').click();await expect(impact(page)).toBeHidden();expect((await send('JIRA_TRIM_GET_ACTIVE_STATE')).mode).toBe('compact');
+ await send('JIRA_TRIM_SET_MODE',{mode:'showAll'});await popup.reload();await expect(popup.getByTestId('trim-current-mode')).toContainText('Show all');
+ await popup.screenshot({path:testInfo.outputPath('popup-modes.png')});
+}));
+
+test('native action buttons and their anonymous group hide without triggering host actions or losing neighbors',async({},testInfo)=>withModes(async({page,send,save,config})=>{
+ await send('JIRA_TRIM_SET_MODE',{mode:'custom'});await send('JIRA_TRIM_EDIT');
+ const first=page.getByTestId('work-item-layout.layout-header.content-panel-quick-action--trigger');
+ const second=page.getByTestId('work-item-quick-add.dropdown--trigger');
+ await first.locator('svg path').click();await page.getByTestId('trim-hide-block').click();
+ await expect(first).toBeHidden();await expect(second).toBeVisible();await expect(coding(page)).toBeVisible();
+ await page.getByTestId('trim-undo').click();await expect(first).toBeVisible();
+ await second.locator('span').last().click();
+ const group=await page.locator('.fixture-action-group').boundingBox();let selectedGroup=false;
+ for(let step=0;step<8;step++){
+  const outline=await page.locator('#jira-trim-root .outline').boundingBox();
+  if(outline&&outline.x<=group.x+1&&outline.x+outline.width>=group.x+group.width-1&&outline.y<=group.y+1&&outline.y+outline.height>=group.y+group.height-1){selectedGroup=true;break;}
+  await expect(page.getByTestId('trim-widen')).toBeEnabled();await page.getByTestId('trim-widen').click();
+ }
+ expect(selectedGroup,'Existing Wider control must reach the entire supplied anonymous button group').toBe(true);
+ await page.screenshot({path:testInfo.outputPath('button-group-selected.png'),fullPage:true});
+ await page.getByTestId('trim-hide-block').click();
+ await expect(first).toBeHidden();await expect(second).toBeHidden();await expect(coding(page)).toBeHidden();
+ await expect(page.locator('.description')).toBeVisible();await expect(customer(page)).toBeVisible();
+ expect(await page.evaluate(()=>window.actionActivations)).toBe(0);
+ expect(await page.evaluate(()=>window.pointerUpActions)).toBe(0);
+ await save();expect((await config()).sites[0].profiles.custom.rules[0].locator.kind).toBe('button-group');
+ await page.reload();await send('JIRA_TRIM_SET_MODE',{mode:'custom'});
+ await expect(first).toBeHidden();await expect(second).toBeHidden();await expect(coding(page)).toBeHidden();
+ await expect(page.locator('.description')).toBeVisible();
+ await send('JIRA_TRIM_SET_MODE',{mode:'showAll'});await first.click();
+ expect(await page.evaluate(()=>window.pointerUpActions)).toBe(1);
+}));
+
+test('automatic Compact preserves saved multi-select values and non-text semantic widgets',async()=>withModes(async({page,send})=>{
+ await page.evaluate(()=>{
+  const fields=document.querySelector('#fields');
+  function add(id,label,value){
+   const shell=document.createElement('div');shell.className='field-shell';
+   const field=document.createElement('div');field.dataset.testid='work-item-field.number.'+id+'.unpinned-field';
+   const heading=document.createElement('label');heading.dataset.testid='work-item-field.number.'+id+'.label';heading.textContent=label;
+   field.append(heading,value);shell.append(field);fields.append(shell);
+  }
+  const select=document.createElement('select');select.multiple=true;select.id='value-multiple';
+  for(const [value,text] of [['','Placeholder'],['saved','Saved value']]){const option=document.createElement('option');option.value=value;option.textContent=text;option.selected=true;select.append(option);}
+  add('customfield_30003','Multiple choices',select);
+  const numeric=document.createElement('div');numeric.setAttribute('role','spinbutton');numeric.setAttribute('aria-valuenow','0');
+  const style=document.createElement('style');style.textContent='[role="spinbutton"]::before{content:attr(aria-valuenow)}';document.head.append(style);
+  add('customfield_30004','Numeric widget',numeric);
+  const tree=document.createElement('div');tree.setAttribute('role','tree');const item=document.createElement('div');item.setAttribute('role','treeitem');item.setAttribute('aria-selected','true');item.setAttribute('aria-label','Saved item');tree.append(item);
+  add('customfield_30005','Unknown semantic widget',tree);
+ });
+ await send('JIRA_TRIM_GET_ACTIVE_STATE'); // Acknowledged actual controller reconciliation, not a visibility-before-observer false positive.
+ for(const id of ['customfield_30003','customfield_30004','customfield_30005'])await expect(page.getByTestId('work-item-field.number.'+id+'.unpinned-field')).toBeVisible();
+ const select=page.locator('#value-multiple'),field=page.getByTestId('work-item-field.number.customfield_30003.unpinned-field');
+ expect(await select.evaluate(el=>Array.from(el.selectedOptions,option=>option.value))).toEqual(['','saved']);
+ await select.evaluate(el=>{el.options[1].selected=false;el.dispatchEvent(new Event('change',{bubbles:true}));});
+ await expect(field).toBeHidden();
+ await select.evaluate(el=>{el.options[1].selected=true;el.dispatchEvent(new Event('change',{bubbles:true}));});
+ await expect(field).toBeVisible();
+ await expect(impact(page)).toBeHidden(); // The real Jira None placeholder remains a valid empty positive control.
+}));
+
+test('automatic Compact reacts to ARIA-only fills and clears without a refresh or input event',async()=>withModes(async({page})=>{
+ const cases=[['now','aria-valuenow','','0'],['text','aria-valuetext','','Saved'],['selected','aria-selected','false','true']];
+ await page.evaluate(cases=>{
+  const fields=document.querySelector('#fields');
+  for(const [id,attribute,empty] of cases){
+   const shell=document.createElement('div');shell.className='field-shell';
+   const field=document.createElement('div');field.dataset.testid='work-item-field.number.live_'+id+'.unpinned-field';
+   const label=document.createElement('label');label.dataset.testid='work-item-field.number.live_'+id+'.label';label.textContent='Live '+id;
+   const value=document.createElement('span');value.id='aria-live-'+id;value.setAttribute(attribute,empty);
+   field.append(label,value);shell.append(field);fields.append(shell);
+  }
+ },cases);
+ for(const [id] of cases)await expect(page.getByTestId('work-item-field.number.live_'+id+'.unpinned-field')).toBeHidden();
+ for(const [id,attribute,,filled] of cases){
+  await page.locator('#aria-live-'+id).evaluate((value,{attribute,filled})=>value.setAttribute(attribute,filled),{attribute,filled});
+  await expect(page.getByTestId('work-item-field.number.live_'+id+'.unpinned-field')).toBeVisible();
+ }
+ for(const [id,attribute,empty] of cases){
+  await page.locator('#aria-live-'+id).evaluate((value,{attribute,empty})=>value.setAttribute(attribute,empty),{attribute,empty});
+  await expect(page.getByTestId('work-item-field.number.live_'+id+'.unpinned-field')).toBeHidden();
+ }
+}));

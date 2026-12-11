@@ -5,9 +5,14 @@ const os=require('node:os');
 const base='http://127.0.0.1:4179';
 let context, worker, options, page, profile;
 const field=id=>page.locator(`[data-fixture-field="${id}"]`);
-async function edit() {
+async function setMode(mode) {
  await page.bringToFront();
- const result=await options.evaluate(()=>chrome.runtime.sendMessage({type:'JIRA_TRIM_EDIT'}));
+ const result=await options.evaluate(mode=>chrome.runtime.sendMessage({type:'JIRA_TRIM_SET_MODE',protocolVersion:2,mode}),mode);
+ expect(result.ok,JSON.stringify(result)).toBe(true);
+}
+async function edit() {
+ await setMode('custom');
+ const result=await options.evaluate(()=>chrome.runtime.sendMessage({type:'JIRA_TRIM_EDIT',protocolVersion:2}));
  expect(result.ok,JSON.stringify(result)).toBe(true);
  await expect(page.getByTestId('trim-toolbar')).toBeVisible();
 }
@@ -35,6 +40,8 @@ test.beforeEach(async()=>{
  await options.getByTestId('trim-add-site').click();
  await expect(options.getByTestId('trim-site-enable')).toBeChecked();
  page=await context.newPage();await page.goto(base+'/browse/DEMO-42');
+ // Existing manual-rule journeys explicitly choose Custom; Compact defaults are tested separately.
+ await setMode('custom');
 });
 test.afterEach(async()=>{await context?.close();if(profile)await fs.rm(profile,{recursive:true,force:true});});
 test('real extension: mouse selection, compact layout, undo, heading-only, saved rules and restore',async({},testInfo)=>{
@@ -64,8 +71,8 @@ test('real extension: mouse selection, compact layout, undo, heading-only, saved
  await page.getByTestId('trim-hide-block').click();
  await page.getByTestId('trim-save').click();
  await expect(page.getByTestId('trim-toolbar')).toHaveCount(0);
- expect((await saved()).sites[0].rules).toHaveLength(5);
- await page.reload();
+ expect((await saved()).sites[0].profiles.custom.rules).toHaveLength(5);
+ await page.reload();await setMode('custom');
  for(const id of ['environment','customfield_10191','customfield_10226','customfield_10176'])await expect(field(id)).toBeHidden();
  await expect(field('customfield_12558')).toBeVisible();
  await expect(page.getByTestId('work-item-layout.automation-section-wrapper')).toBeHidden();
@@ -90,7 +97,7 @@ test('real supplied field variant: two Environment candidates include an admin-p
  await expect(field('environment')).toBeVisible();
  await page.getByTestId('trim-save').click();
  await expect(page.getByTestId('trim-toolbar')).toHaveCount(0);
- await page.reload();
+ await page.reload();await setMode('custom');
  await expect(field('customfield_12558')).toBeHidden();
  await expect(field('environment')).toBeVisible();
 });
@@ -99,10 +106,10 @@ test('real extension re-applies on Jira rerender and SPA issue navigation, resto
  await page.getByTestId('trim-hide-block').click();await page.getByTestId('trim-save').click();
  await expect(page.getByTestId('trim-toolbar')).toHaveCount(0);
  await page.locator('#rerender').click();await expect(field('environment')).toBeHidden();
- await page.locator('#next-issue').click();await expect(page).toHaveURL(base+'/browse/DEMO-43');
+ await page.locator('#next-issue').click();await expect(page).toHaveURL(base+'/browse/DEMO-43');await setMode('custom');
  await expect(field('environment')).toBeHidden();
  await page.locator('#dashboard').click();await expect(field('environment')).toBeVisible();
- await page.evaluate(()=>history.pushState({},'','/browse/DEMO-44'));
+ await page.evaluate(()=>history.pushState({},'','/browse/DEMO-44'));await setMode('custom');
  await expect(field('environment')).toBeHidden();
  await options.getByTestId('trim-site-remove').click();
  await expect(field('environment')).toBeVisible();
@@ -132,8 +139,8 @@ test('deep generic app entries and Key details header hide whole containers with
  expect(oldDescription-(await description.boundingBox()).y).toBeGreaterThan(35);
  await page.getByTestId('trim-save').click();
  await expect(page.getByTestId('trim-toolbar')).toHaveCount(0);
- const config=await saved();expect(config.sites[0].rules).toHaveLength(2);
- await page.reload();await expect(pager).toBeHidden();await expect(header).toBeHidden();
+ const config=await saved();expect(config.sites[0].profiles.custom.rules).toHaveLength(2);
+ await page.reload();await setMode('custom');await expect(pager).toBeHidden();await expect(header).toBeHidden();
  await expect(description).toBeVisible();await expect(zendesk).toBeVisible();await expect(checklist).toBeVisible();
  await expect(page.getByRole('textbox',{name:'Comment'})).toBeVisible();
  await page.screenshot({path:testInfo.outputPath('deep-blocks-hidden.png'),fullPage:true});
@@ -156,8 +163,8 @@ test('empty-only field rules react to text edits and survive save, reload, remou
  await page.getByTestId('trim-undo').click();await expect(environment).toBeVisible();
  await page.getByTestId('trim-hide-block').click();await expect(environment).toBeHidden();
  await page.getByTestId('trim-save').click();await expect(page.getByTestId('trim-toolbar')).toHaveCount(0);
- expect((await saved()).sites[0].rules[0].condition).toBe('empty');
- await page.reload();await expect(environment).toBeHidden();
+ expect((await saved()).sites[0].profiles.custom.rules[0].condition).toBe('empty');
+ await page.reload();await setMode('custom');await expect(environment).toBeHidden();
  await value.evaluate(el=>el.textContent='false');await expect(environment).toBeVisible();
  await value.evaluate(el=>el.textContent='');await expect(environment).toBeHidden();
  await page.locator('#rerender').click();await expect(environment).toBeHidden();
@@ -166,7 +173,7 @@ test('empty-only field rules react to text edits and survive save, reload, remou
  await condition.uncheck();await value.evaluate(el=>el.textContent='Production');
  await expect(environment).toBeHidden();
  await page.getByTestId('trim-cancel').click();await expect(environment).toBeVisible();
- expect((await saved()).sites[0].rules[0].condition).toBe('empty');
+ expect((await saved()).sites[0].profiles.custom.rules[0].condition).toBe('empty');
 });
 
 test('conditional field rules observe native input value changes without attributes',async()=>{
@@ -193,12 +200,12 @@ test('English options and editor retain a legacy unconditional rule without sche
  expect(await options.locator('body').innerText()).not.toMatch(/[А-Яа-яЁё]/);
  const initial=await saved();
  const legacy={id:'legacy-customer',enabled:true,label:'Customer ID',mode:'block',locator:{kind:'testid',value:'work-item-field.rich-text.customfield_10191.unpinned-field'},ancestors:0};
- initial.sites[0].rules=[legacy];
+ initial.sites[0].profiles.custom.rules=[legacy];
  await worker.evaluate(config=>chrome.storage.local.set({jiraTrimConfig:config}),initial);
  await expect(field('customfield_10191').locator('.field')).toBeHidden();
  await edit();expect(await page.getByTestId('trim-toolbar').innerText()).not.toMatch(/[А-Яа-яЁё]/);
  await page.getByTestId('trim-save').click();await expect(page.getByTestId('trim-toolbar')).toHaveCount(0);
- expect((await saved()).sites[0].rules).toEqual([legacy]);
+ expect((await saved()).sites[0].profiles.custom.rules).toEqual([legacy]);
  await edit();await page.getByTestId('trim-search').fill('definitely absent field');
  await expect(page.getByTestId('trim-toolbar')).toContainText('field');
  expect(await page.getByTestId('trim-toolbar').innerText()).not.toMatch(/[А-Яа-яЁё]/);

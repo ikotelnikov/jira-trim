@@ -10,7 +10,8 @@
     if (element.contains(document.querySelector('main,[role="main"]')) || element.querySelector('nav,[role="navigation"],#jira-trim-root')) return false;
     if(Array.from(element.querySelectorAll('[data-testid]')).filter(node=>FIELD.test(node.getAttribute('data-testid'))||node.getAttribute('data-testid')===AUTOMATION).length>1)return false;
     if(element.parentElement===document.body && !FIELD.test(element.getAttribute('data-testid')||'') && element.getAttribute('data-testid')!==AUTOMATION)return false;
-    return !/^(?:script|style|link|meta|input|textarea|button|a|form)$/i.test(element.tagName);
+    if(element.tagName==='BUTTON')return !!identityFor(element);
+    return !/^(?:script|style|link|meta|input|textarea|a|form)$/i.test(element.tagName);
   }
   function field(element) {
     for (let node=element;node && node!==document.body;node=node.parentElement) {
@@ -28,6 +29,8 @@
   }
   function candidateFrom(element) {
     if (!(element instanceof Element) || element.closest('nav,[role="navigation"],#jira-trim-root') || element.matches(forbidden)) return null;
+    const button=element.closest('button');
+    if(button && (button.id || button.hasAttribute('data-testid')))return safe(button)?{anchor:button,element:button}:null;
     const anchor=field(element);
     if (anchor && safe(anchor)) return {anchor,element:wrapper(anchor)};
     // An interactive tabs header is its own block, not the region below it.
@@ -48,6 +51,46 @@
     if(testid)identities.push({kind:'testid',value:testid});
     if(element.id && !/(?:[a-f0-9]{12,}|\d{6,}|:r\w+:)/i.test(element.id))identities.push({kind:'id',value:element.id});
     return identities.find(locator=>document.querySelectorAll(Core.locatorSelector(locator)).length===1) || null;
+  }
+  // Anonymous action groups are anchored by their actual unique native buttons,
+  // not by page depth or an invented identity on an upstream Jira container.
+  function actionContents(target) {
+    const buttons=Array.from(target.querySelectorAll('button'));
+    if(!buttons.length || buttons.length>6)return null;
+    const nodes=[target,...target.querySelectorAll('*')];
+    if(nodes.length>80)return null;
+    for(const node of nodes) {
+      if(node.closest('button')) {
+        if(!/^(BUTTON|SPAN|SVG|G|PATH|RECT|CIRCLE|ELLIPSE|LINE|POLYLINE|POLYGON|USE|TITLE|DESC|DEFS|CLIPPATH|MASK)$/i.test(node.tagName))return null;
+      } else if(!/^(DIV|SPAN)$/.test(node.tagName) || node!==target && (node.id || node.hasAttribute('data-testid')) || Array.from(node.childNodes).some(child=>child.nodeType===3&&child.textContent.trim()))return null;
+    }
+    if(buttons.some(button=>!safe(button)))return null;
+    return buttons;
+  }
+  function buttonGroupFor(target) {
+    if(!safe(target) || target.tagName!=='DIV')return null;
+    const buttons=actionContents(target);
+    if(!buttons || buttons.length<2)return null;
+    let common=buttons[0].parentElement,steps=1;
+    while(common && !buttons.every(button=>common.contains(button)) && steps++<6)common=common.parentElement;
+    if(common!==target || buttons.some(button=>{
+      let node=button,depth=0;while(node!==target && depth++<6)node=node.parentElement;
+      return node!==target;
+    }))return null;
+    const members=buttons.map(identityFor);
+    return {kind:'button-group',value:'buttons',members,proof:boundaryFor(target,null)};
+  }
+  function buttonGroupTarget(locator) {
+    Core.locatorSelector(locator);
+    const buttons=locator.members.map(member=>{
+      const matches=document.querySelectorAll(Core.locatorSelector(member));
+      return matches.length===1 && matches[0].tagName==='BUTTON'?matches[0]:null;
+    });
+    if(buttons.some(button=>!button) || new Set(buttons).size!==buttons.length)return null;
+    let target=buttons[0].parentElement,steps=1;
+    while(target && !buttons.every(button=>target.contains(button)) && steps++<6)target=target.parentElement;
+    const current=target && buttonGroupFor(target);
+    return current && JSON.stringify(current)===JSON.stringify(locator)?target:null;
   }
   function relativeTarget(locator) {
     const roots=document.querySelectorAll(Core.locatorSelector(locator.anchor));
@@ -74,6 +117,8 @@
     return JSON.stringify(proof);
   }
   function locatorFor(element) {
+    const group=buttonGroupFor(element);
+    if(group)return group;
     const identity=identityFor(element);
     if(identity)return identity;
     const relative=[];
@@ -117,19 +162,24 @@
   }
   function makeRule(candidate,mode,condition) {
     if (!candidate || !safe(candidate.element) || !safe(candidate.anchor)) throw new Error('This element is too broad or unsafe. Select an individual field.');
+    const group=buttonGroupFor(candidate.element);
+    if(candidate.anchor.tagName==='BUTTON' && candidate.element!==candidate.anchor && (!actionContents(candidate.element) || candidate.element.querySelectorAll('button').length>1 && !group))throw new Error('Ambiguous action boundary. Select one button or its exact action group.');
     let ancestors=0,node=candidate.anchor;
     while(node!==candidate.element && ancestors<4) {node=node.parentElement;ancestors++;}
-    if(node!==candidate.element || ancestors>3) throw new Error('Block is too broad.');
-    const locator=locatorFor(candidate.anchor);
+    if(!group && (node!==candidate.element || ancestors>3)) throw new Error('Block is too broad.');
+    if(group && !candidate.element.contains(candidate.anchor))throw new Error('Invalid button group boundary.');
+    if(group && mode!=='block')throw new Error('No safe heading found. Hide the action group as a block.');
+    const locator=group || locatorFor(candidate.anchor);
     // Duplicate exact identities are ambiguous; never silently merge different fields.
     if(document.querySelectorAll(Core.locatorSelector(locator)).length!==1) throw new Error('Ambiguous block: select a more precise boundary.');
-    const rule={id:Array.from(crypto.getRandomValues(new Uint8Array(16)),byte=>byte.toString(16).padStart(2,'0')).join(''),enabled:true,label:labelFor(candidate.anchor),mode,locator,ancestors:mode==='heading'?0:ancestors};
+    const rule={id:Array.from(crypto.getRandomValues(new Uint8Array(16)),byte=>byte.toString(16).padStart(2,'0')).join(''),enabled:true,label:labelFor(candidate.anchor),mode,locator,ancestors:group || mode==='heading'?0:ancestors};
     if(condition==='empty' && !isField(candidate.anchor))throw new Error('Hide when empty is available for Jira fields only, not generic panels.');
     if(condition!==undefined)rule.condition=condition;
     if(rule.ancestors)rule.boundary=boundaryFor(candidate.element,candidate.anchor);
     return Core.validateRules([rule])[0];
   }
   function headingFor(anchor) {
+    if(anchor.tagName==='BUTTON')return null;
     if(anchor.matches('[data-testid$=".label"],[data-testid$=".title"],label,h1,h2,h3,h4,h5,h6,[role="heading"]')) return safeLabel(anchor);
     const testid=anchor.getAttribute('data-testid');
     const exact=testid ? anchor.querySelector(Core.locatorSelector({kind:'testid',value:testid+'.label'})) : null;
@@ -143,16 +193,64 @@
     return Array.from(heading.querySelectorAll('span,[data-testid$=".label"],[data-testid$=".title"]')).find(node=>!node.closest(controls)&&!node.querySelector(controls)&&node.textContent.trim()) || null;
   }
   function isField(element) {return !!element && FIELD.test(element.getAttribute('data-testid')||'');}
+  // Recognize one closed, observed Jira read-view contract, never generic None/forms.
+  function emptyRichTextChrome(anchor) {
+    const none=new Set(),id=anchor.getAttribute('data-testid')||'';
+    if(!/^work-item-field\.rich-text\..+\.(?:unpinned|pinned|admin-pinned)-field$/.test(id) || anchor.getAttribute('role')!=='button' || anchor.getAttribute('aria-expanded')!=='false')return none;
+    const base=id.replace(/\.(?:unpinned|pinned|admin-pinned)-field$/,''),one=selector=>{
+      const nodes=anchor.querySelectorAll(selector);return nodes.length===1?nodes[0]:null;
+    };
+    const label=one(Core.locatorSelector({kind:'testid',value:base+'.label'}));
+    const tags=one(Core.locatorSelector({kind:'testid',value:base+'.tag-group'}));
+    const compact=one('[data-component-selector="jira.issue-view.common.inline-edit.compact-wrapper-control"]');
+    if(!label || !tags || !compact || !tags.contains(compact))return none;
+    const plain=(node,tag,count)=>node?.tagName===tag && node.children.length===count && !Array.from(node.childNodes).some(child=>child.nodeType===3&&child.textContent.trim());
+    let chain=tags,depth=0;
+    while(chain!==compact && depth++<4 && plain(chain,'DIV',1))chain=chain.firstElementChild;
+    if(chain!==compact || !plain(compact,'DIV',1))return none;
+    const shell=compact.firstElementChild;
+    const nested=shell.children.length===1;
+    if(!plain(shell,'DIV',nested?1:2))return none;
+    const form=shell.firstElementChild;
+    if(!plain(form,'FORM',1) || form.getAttribute('role')!=='presentation' || !plain(form.firstElementChild,'DIV',1) || !plain(form.firstElementChild.firstElementChild,'DIV',nested?2:1))return none;
+    const inner=form.firstElementChild.firstElementChild,button=inner.firstElementChild;
+    const view=nested?inner.children[1]:shell.children[1];
+    if(!plain(button,'BUTTON',0) || button.getAttribute('aria-label')!==label.textContent.trim()+', edit')return none;
+    if(!plain(view,'DIV',1) || view.getAttribute('role')!=='presentation' || view.getAttribute('data-read-view-fit-container-width')!=='true' || !plain(view.firstElementChild,'DIV',1))return none;
+    const content='[data-testid="issue-internal-fields.text-area.text-content-area"]';
+    if(view.matches(content) || view.querySelector(content))return none;
+    const placeholder=view.firstElementChild.firstElementChild;
+    if(placeholder.tagName!=='SPAN' || placeholder.children.length || placeholder.textContent.trim()!=='None' || placeholder.hasAttribute('data-testid'))return none;
+    none.add(form);none.add(view);return none;
+  }
   function fieldIsEmpty(anchor) {
     if(!isField(anchor))return false;
     const nonblank=value=>String(value).replace(/[\s\u200b-\u200d\u2060\ufeff]/g,'').length>0;
+    const nativeValue=node=>!node.matches('input[type="hidden"]') && (node.matches('select[multiple]') ? Array.from(node.selectedOptions).some(option=>nonblank(option.value)) : nonblank(node.value));
     // Never use computed visibility: our own display:none must not mask new values.
     if(anchor.contains(document.activeElement) && document.activeElement.matches('input,textarea,select,[contenteditable]:not([contenteditable="false"]),[role="textbox"]'))return false;
+    const chrome=emptyRichTextChrome(anchor);
+    // Plain DIV/SPAN tags do not prove a semantic widget empty. Inspect even
+    // label/edit/icon descendants before suppressing their presentation chrome.
+    function semanticValue(node) {
+      if(node.getAttribute('aria-selected')==='true')return true;
+      if(['aria-valuenow','aria-valuetext'].some(name=>node.hasAttribute(name) && nonblank(node.getAttribute(name))))return true;
+      return (node.getAttribute('role')||'').trim().split(/\s+/).filter(Boolean).some(role=>{
+        if(['none','presentation','heading'].includes(role))return false;
+        if(role==='img' && node.matches('svg,[data-testid$=".icon"]'))return false;
+        if(role==='button' && (node===anchor || node.matches('[data-testid$="edit-button"],[data-testid$=".edit"]')))return false;
+        return true;
+      });
+    }
+    if([anchor,...anchor.querySelectorAll('[role],[aria-valuenow],[aria-valuetext],[aria-selected="true"]')].some(semanticValue))return false;
+    // Values/editors/media remain significant even inside labels or edit chrome.
+    if(Array.from(anchor.querySelectorAll('input,textarea,select,[contenteditable]:not([contenteditable="false"]),[role="textbox"],img,picture,video,audio,canvas,iframe,object,embed,a[href],[data-testid*="attachment"]')).some(node=>node.matches('input,textarea,select')?nativeValue(node):true))return false;
     // Only explicit label chrome suppresses text; still inspect its descendant values.
     function hasValue(node,labelChrome=false) {
+      if(chrome.has(node))return false;
       if(node.nodeType===3)return !labelChrome && nonblank(node.textContent);
       if(node.nodeType!==1)return false;
-      if(node.matches('input,textarea,select'))return node.matches('input[type="hidden"]')?false:nonblank(node.value);
+      if(node.matches('input,textarea,select'))return nativeValue(node);
       if(node.matches('svg,[data-testid$=".icon"],[data-testid$="edit-button"],[data-testid$=".edit"],script,style'))return false;
       labelChrome=labelChrome || node.matches('[data-testid$=".label"]');
       if(node.matches('[contenteditable]:not([contenteditable="false"]),[role="textbox"]'))return true;
@@ -164,6 +262,7 @@
     return !Array.from(anchor.childNodes).some(node=>hasValue(node));
   }
   function anchorsFor(rule) {
+    if(rule.locator.kind==='button-group')return [buttonGroupTarget(rule.locator)].filter(Boolean);
     const selector=Core.locatorSelector(rule.locator);
     const anchors=Array.from(document.querySelectorAll(selector));
     if(rule.locator.kind==='path' && rule.locator.proof!==undefined && (anchors.length!==1 || pathProofFor(anchors[0])!==rule.locator.proof))return [];
@@ -187,6 +286,10 @@
       return target;
     }).filter(Boolean);
   }
+  // Ephemeral targets only: discovery never creates a rule or persistent identity.
+  function emptyFieldTargets() {
+    return Array.from(document.querySelectorAll('[data-testid]')).filter(anchor=>isField(anchor) && safe(anchor) && document.querySelectorAll(Core.locatorSelector({kind:'testid',value:anchor.getAttribute('data-testid')})).length===1 && fieldIsEmpty(anchor)).map(wrapper).filter(safe);
+  }
   function candidates(query) {
     const term=query.trim().toLocaleLowerCase();
     if(!term)return [];
@@ -196,6 +299,11 @@
     if(!candidate)return null;
     const parent=candidate.element.parentElement;
     if(!safe(parent))return null;
+    if(candidate.anchor.tagName==='BUTTON') {
+      if(buttonGroupFor(candidate.element))return null;
+      if(buttonGroupFor(parent))return {anchor:candidate.anchor,element:parent};
+      if(!actionContents(parent) || parent.querySelectorAll('button').length>1)return null;
+    }
     let node=candidate.anchor,steps=0;
     while(node&&node!==parent&&steps<4){node=node.parentElement;steps++;}
     return node===parent&&steps<=3 ? {anchor:candidate.anchor,element:parent}:null;
@@ -206,5 +314,5 @@
     while(node?.parentElement&&node.parentElement!==candidate.element)node=node.parentElement;
     return node&&safe(node)?{anchor:candidate.anchor,element:node}:null;
   }
-  root.JiraTrimDOM={safe,field,isField,fieldIsEmpty,supportsEmpty,wrapper,candidateFrom,locatorFor,labelFor,makeRule,resolveRule,candidates,wider,narrower};
+  root.JiraTrimDOM={emptyFieldTargets,safe,field,isField,fieldIsEmpty,supportsEmpty,wrapper,candidateFrom,locatorFor,labelFor,makeRule,resolveRule,candidates,wider,narrower};
 })(window);

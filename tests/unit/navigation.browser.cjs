@@ -19,7 +19,7 @@ async function fixture() {
     window.setTimeout=(fn,ms,...args)=>{if(ms!==60)return timeout(fn,ms,...args);const id=++probe.next;probe.jobs.set(id,()=>fn(...args));return id;};
     window.clearTimeout=id=>{if(!probe.jobs.delete(id))clear(id);};
     window.setInterval=(fn,ms,...args)=>{if(ms!==400)return interval(fn,ms,...args);probe.poll=()=>fn(...args);return ++probe.next;};
-    window.testSite={id:'one',baseUrl:'https://jira.example',scope:'issues',enabled:true,rules:[{id:'empty',enabled:true,label:'Environment',mode:'block',condition:'empty',locator:{kind:'testid',value:'work-item-field.rich-text.environment.unpinned-field'},ancestors:0}]};
+    window.testSite={id:'one',baseUrl:'https://jira.example',scope:'issues',enabled:true,profiles:{custom:{rules:[]},compact:{rules:[{id:'empty',enabled:true,label:'Environment',mode:'block',condition:'empty',locator:{kind:'testid',value:'work-item-field.rich-text.environment.unpinned-field'},ancestors:0}]}}};
     const create=JiraTrimEditor.create;
     JiraTrimEditor.create=options=>{
       const href=location.href,session=create(options),destroy=session.destroy;
@@ -30,17 +30,19 @@ async function fixture() {
     window.listeners=[];
     window.chrome={runtime:{id:'probe',getURL:name=>'chrome-extension://probe/'+name,onMessage:{addListener:fn=>listeners.push(fn)},sendMessage:async payload=>{
       if(payload.type==='JIRA_TRIM_GET_CONTEXT') {
-        const result={ok:true,site:structuredClone(testSite)};
+        const result={ok:true,protocolVersion:2,configVersion:2,site:structuredClone(testSite)};
         if(probe.holdContext){probe.holdContext=false;await new Promise(resolve=>probe.contexts.push(resolve));}
         return result;
       }
-      if(payload.type==='JIRA_TRIM_SAVE_RULES') {
+      if(payload.type==='JIRA_TRIM_SAVE_PROFILES') {
         if(probe.holdSave)await new Promise(resolve=>probe.saves.push(resolve));
-        return {ok:true,site:{...testSite,rules:payload.rules}};
+        return {ok:true,protocolVersion:2,configVersion:2,site:{...testSite,profiles:payload.profiles}};
       }
+      if(payload.type==='JIRA_TRIM_STATE_CHANGED')return {ok:true,protocolVersion:2,configVersion:2};
       throw Error('Unexpected request '+payload.type);
     }}};
-    window.send=type=>new Promise(resolve=>listeners[0]({type},{id:'probe',url:'chrome-extension://probe/background.js'},resolve));
+    window.deliver=m=>new Promise(resolve=>listeners[0]({protocolVersion:2,...m},{id:'probe',url:'chrome-extension://probe/background.js'},resolve));
+    window.send=async type=>{const state=await deliver({type:'JIRA_TRIM_GET_ACTIVE_STATE'});if(!state.ok)return state;const result=await deliver({type,expectedTarget:state.target,expectedUrl:location.href});return result.ok?{ok:true}:result;};
     window.fire=trigger=>{
       if(trigger==='poll'){probe.poll();return 1;}
       const jobs=[...probe.jobs.values()];probe.jobs.clear();jobs.forEach(fn=>fn());return jobs.length;
