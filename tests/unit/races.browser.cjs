@@ -21,7 +21,7 @@ async function realExtension(work){
     const [tab]=await worker.evaluate(async base=>(await chrome.tabs.query({})).filter(tab=>tab.url?.startsWith(base+'/browse/')),base);
     const read=()=>worker.evaluate(async()=>(await chrome.storage.local.get('jiraTrimConfig')).jiraTrimConfig);
     async function isolated(func){return worker.evaluate('(async()=>{const results=await chrome.scripting.executeScript({target:{tabId:'+tab.id+'},func:('+String(func)+')});if(results[0].error)throw new Error(JSON.stringify(results[0].error));return results[0].result;})()');}
-    async function edit(target=page){await target.bringToFront();const result=await options.evaluate(()=>chrome.runtime.sendMessage({type:'JIRA_TRIM_EDIT'}));assert.equal(result.ok,true,JSON.stringify(result));await target.getByTestId('trim-toolbar').waitFor();}
+    async function edit(target=page){await target.bringToFront();const result=await options.evaluate(()=>chrome.runtime.sendMessage({type:'JIRA_TRIM_EDIT',protocolVersion:2}));assert.equal(result.ok,true,JSON.stringify(result));await target.getByTestId('trim-toolbar').waitFor();}
     async function draft(){await edit();await page.getByTestId('environment-label').click();await page.getByTestId('trim-hide-block').click();}
     await work({worker,options,page,read,isolated,edit,draft,context,base});
   }finally{await context?.close();await fs.rm(profile,{recursive:true,force:true});await new Promise(resolve=>server.close(resolve));}
@@ -34,26 +34,26 @@ async function holdRefresh(worker){
     chrome.tabs.sendMessage=async function(tabId,message,...rest){if(message?.type==='JIRA_TRIM_REFRESH'){refreshHold.reached=true;await gate;}return original(tabId,message,...rest);};
     // Observe real handler entry/completion without intercepting SAVE transport.
     const receive=handle;globalThis.saveProbe={received:0,results:[]};
-    handle=async function(message,sender){const save=message?.type==='JIRA_TRIM_SAVE_RULES';if(save)saveProbe.received++;const result=await receive(message,sender);if(save)saveProbe.results.push(result);return result;};
+    handle=async function(message,sender){const save=message?.type==='JIRA_TRIM_SAVE_PROFILES';if(save)saveProbe.received++;const result=await receive(message,sender);if(save)saveProbe.results.push(result);return result;};
   });
 }
 test('real queued stale content save cannot resurrect an explicitly deleted rule',async()=>realExtension(async({worker,options,page,read,edit,draft})=>{
   await draft();await page.getByTestId('trim-save').click();await page.getByTestId('trim-toolbar').waitFor({state:'detached'});
-  await until(async()=>(await read()).sites[0].rules.length===1);
+  await until(async()=>(await read()).sites[0].profiles.compact.rules.length===1);
   await worker.evaluate(()=>syncSites());await edit();
   await holdRefresh(worker);
   await options.getByTestId('trim-rule-remove').click();
-  await until(async()=>(await read()).sites[0].rules.length===0);
+  await until(async()=>(await read()).sites[0].profiles.compact.rules.length===0);
   await until(()=>worker.evaluate(()=>!!refreshHold.reached));
   assert.equal(await page.getByTestId('trim-toolbar').count(),1,'editor has not received settings invalidation yet');
   await page.getByTestId('trim-save').click();
   await until(()=>worker.evaluate(()=>saveProbe.received===1));
   assert.equal(await worker.evaluate(()=>saveProbe.results.length),0,'SAVE is waiting behind SET synchronization');
-  assert.equal((await read()).sites[0].rules.length,0);
+  assert.equal((await read()).sites[0].profiles.compact.rules.length,0);
   await worker.evaluate(()=>refreshHold.release());
   await until(()=>worker.evaluate(()=>saveProbe.results.length===1));
   const after=await read(),[result]=await worker.evaluate(()=>saveProbe.results);
-  assert.deepEqual({rules:after.sites[0].rules.length,ok:result.ok,conflict:result.conflict},{rules:0,ok:false,conflict:true},'serialized stale SAVE must preserve the deletion');
+  assert.deepEqual({rules:after.sites[0].profiles.compact.rules.length,ok:result.ok,conflict:result.conflict},{rules:0,ok:false,conflict:true},'serialized stale SAVE must preserve the deletion');
   await page.getByTestId('trim-toolbar').waitFor({state:'detached'});
   await until(()=>page.locator('.field-shell').isVisible());
 }));
@@ -63,7 +63,7 @@ test('real two stale editors cannot overwrite the first editor save',async()=>re
   await other.getByTestId('environment-label').click();await other.getByTestId('trim-hide-heading').click();
   await worker.evaluate(()=>syncSites());await holdRefresh(worker);
   await page.getByTestId('trim-save').click();await until(()=>worker.evaluate(()=>saveProbe.results.length===1));
-  const first=await read();assert.equal(first.sites[0].rules[0].mode,'block');
+  const first=await read();assert.equal(first.sites[0].profiles.compact.rules[0].mode,'block');
   assert.equal(await other.getByTestId('trim-toolbar').count(),1,'second draft remains stale until refresh delivery');
   await other.getByTestId('trim-save').click();
   await until(()=>worker.evaluate(()=>saveProbe.results.length===2));
@@ -100,25 +100,25 @@ test('real stale options disable rejects visibly without overwriting a concurren
   });
   await options.getByTestId('trim-site-enable').uncheck();await options.waitForFunction(()=>!!window.settingsHeld);
   await page.getByTestId('trim-save').click();await page.getByTestId('trim-toolbar').waitFor({state:'detached'});
-  const saved=await read();assert.equal(saved.sites[0].rules.length,1);
+  const saved=await read();assert.equal(saved.sites[0].profiles.compact.rules.length,1);
   await options.evaluate(()=>window.releaseSettings());await options.waitForFunction(()=>!!window.settingsResult);
   const after=await read();
   assert.deepEqual(after,saved,'older settings snapshot must not lose the saved rule or silently disable it');
   await options.waitForFunction(()=>document.getElementById('status').textContent.includes('changed'));
   assert.equal(await options.getByTestId('trim-site-enable').isChecked(),true,'conflict re-reads current state');
   await options.getByTestId('trim-site-enable').uncheck();await until(async()=>!(await read()).sites[0].enabled);
-  assert.equal((await read()).sites[0].rules.length,1,'explicit retry preserves latest rules');
+  assert.equal((await read()).sites[0].profiles.compact.rules.length,1,'explicit retry preserves latest rules');
 }));
 for(const change of ['disable','remove'])test('real late save success cannot resurrect compaction after '+change,async()=>realExtension(async({options,page,read,isolated,draft})=>{
   await draft();
   await isolated(()=>{
     const original=chrome.runtime.sendMessage.bind(chrome.runtime);window.saveHold={};
-    chrome.runtime.sendMessage=async function(message,...rest){const result=await original(message,...rest);if(message.type==='JIRA_TRIM_SAVE_RULES'){window.saveHold.received=true;await new Promise(resolve=>window.saveHold.release=resolve);}return result;};
+    chrome.runtime.sendMessage=async function(message,...rest){const result=await original(message,...rest);if(message.type==='JIRA_TRIM_SAVE_PROFILES'){window.saveHold.received=true;await new Promise(resolve=>window.saveHold.release=resolve);}return result;};
   });
   await page.getByTestId('trim-save').click();
 
   await until(()=>isolated(()=>!!window.saveHold.received));
-  assert.equal((await read()).sites[0].rules.length,1,'real worker persisted the save before acknowledgement release');
+  assert.equal((await read()).sites[0].profiles.compact.rules.length,1,'real worker persisted the save before acknowledgement release');
   if(change==='disable')await options.getByTestId('trim-site-enable').uncheck();else await options.getByTestId('trim-site-remove').click();
   await until(async()=>{const config=await read();return change==='disable'?!config.sites[0].enabled:config.sites.length===0;});
   await until(()=>page.locator('.field-shell').isVisible());
@@ -130,4 +130,25 @@ for(const change of ['disable','remove'])test('real late save success cannot res
   assert.equal(await page.locator('.field-shell').isVisible(),true);
   assert.equal(await page.locator('[data-jira-trim-hidden]').count(),0,'late acknowledgement must not mark any node');
   assert.equal(await page.getByTestId('trim-toolbar').count(),0);
+}));
+test('real mode routing keeps two tabs independent and a worker restart preserves the live editor drafts',async()=>realExtension(async({worker,options,page,read,context,base,edit})=>{
+ const send=(type,mode)=>options.evaluate(({type,mode})=>chrome.runtime.sendMessage({type,mode,protocolVersion:2}),{type,mode});
+ await page.bringToFront();assert.equal((await send('JIRA_TRIM_SET_MODE','custom')).mode,'custom');await edit();
+ await page.getByTestId('environment-label').click();await page.getByTestId('trim-hide-block').click();
+ const other=await context.newPage();await other.goto(base+'/browse/TEST-2');await other.bringToFront();
+ assert.equal((await send('JIRA_TRIM_GET_ACTIVE_STATE')).mode,'compact');
+ await send('JIRA_TRIM_SET_MODE','showAll');await page.bringToFront();
+ assert.equal((await send('JIRA_TRIM_GET_ACTIVE_STATE')).mode,'custom');assert.equal(await page.locator('.field-shell').isVisible(),false);
+ const cdp=await context.newCDPSession(options),versions=[];
+ cdp.on('ServiceWorker.workerVersionUpdated',event=>versions.push(...event.versions));await cdp.send('ServiceWorker.enable');
+ await until(async()=>versions.some(version=>version.scriptURL===worker.url() && version.runningStatus==='running'));
+ const version=versions.filter(version=>version.scriptURL===worker.url() && version.runningStatus==='running').at(-1);
+ await cdp.send('ServiceWorker.stopWorker',{versionId:version.versionId});
+ const state=await send('JIRA_TRIM_GET_ACTIVE_STATE');assert.equal(state.mode,'custom');assert.equal(state.editorOpen,true);
+ assert.equal(await page.getByRole('button',{name:'Restore Environment',exact:true}).count(),1);
+ await page.getByTestId('trim-save').click();await page.getByTestId('trim-toolbar').waitFor({state:'detached'});
+ const config=(await options.evaluate(()=>chrome.runtime.sendMessage({type:'JIRA_TRIM_GET_CONFIG',protocolVersion:2}))).config;
+ assert.equal(config.sites[0].profiles.compact.rules.length,0);assert.equal(config.sites[0].profiles.custom.rules.length,1);
+ await page.reload();await page.bringToFront();assert.equal((await send('JIRA_TRIM_GET_ACTIVE_STATE')).mode,'compact');assert.equal(await page.locator('.field-shell').isVisible(),true);
+ await send('JIRA_TRIM_SET_MODE','custom');assert.equal(await page.locator('.field-shell').isVisible(),false);await cdp.detach();
 }));
