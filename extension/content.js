@@ -1,4 +1,4 @@
-/* One isolated controller per top-level document. No page data leaves the tab. */
+/* One isolated controller per document. Engine work stays local; opt-in diagnostics cross only the authenticated extension boundary. */
 (function () {
   'use strict';
   // Old controllers have closed-over v1 modules. Refresh makes them fail closed;
@@ -36,7 +36,7 @@
   let diagnostics=null, diagnosticResult=null, diagnosticIdentity=null;
   const diagnosticGeneration='diag-controller-1';
   function diagnosticDiscard(){diagnostics?.finish(null);diagnostics=null;diagnosticResult=null;diagnosticIdentity=null;}
-  function diagnosticStart() {
+  function diagnosticStart(options) {
     diagnosticDiscard();
     const started=performance.now(),url=location.href,ids=new Map(),classified=new WeakMap(),lastSnapshots=new Map();
     const data={generations:{controller:diagnosticGeneration,core:Core.diagnosticGeneration,dom:DOM.diagnosticGeneration},elapsedMs:0,reason:'recording',state:{},stats:{requests:0,resets:0,applies:0,totalApplyMs:0,maxApplyMs:0,maxPendingAgeMs:0},fields:[],events:[],mutations:[],truncated:{}};
@@ -49,6 +49,13 @@
     function sample() {
       if(!active)return;
       if(location.href!==url || !site){diagnosticDiscard();return;}
+      // Wall elapsed work includes computed-style/possible forced-layout cost.
+      const sampleStarted=performance.now();
+      try {sampleWork();} finally {
+        try {options?.onSampleCost?.(Math.max(0,performance.now()-sampleStarted));}catch{/* Diagnostic hooks cannot affect the engine. */}
+      }
+    }
+    function sampleWork() {
       snapshotState();
       let expectedRule=false;
       try {expectedRule=Array.from(style.sheet?.cssRules||[]).some(rule=>rule.selectorText==='['+MARK+']' && rule.style?.display==='none' && rule.style.getPropertyPriority('display')==='important');}catch{/* Disconnected style. */}
@@ -104,9 +111,10 @@
         if(!active)return;active=false;clearInterval(sampler);clearTimeout(deadline);DOM.setDiagnosticClassification(null);
         if(reason){snapshotState();pendingAge();data.reason=reason;diagnosticResult=Core.censorDiagnosticReport(data,{manifestVersion:chrome.runtime.getManifest().version});}
         ids.clear();lastSnapshots.clear();if(diagnostics===recorder)diagnostics=null;
+        try {options?.onFinish?.(reason);}catch{/* Diagnostic hooks cannot affect cleanup. */}
       }
     };
-    diagnostics=recorder;diagnosticIdentity={url,target:target(),recordingToken:Array.from(crypto.getRandomValues(new Uint8Array(16)),byte=>byte.toString(16).padStart(2,'0')).join('')};
+    diagnostics=recorder;diagnosticIdentity={url,target:target(),recordingToken:options?.recordingToken ?? Array.from(crypto.getRandomValues(new Uint8Array(16)),byte=>byte.toString(16).padStart(2,'0')).join('')};
     DOM.setDiagnosticClassification((node,result,info)=>{
       // Only fixed enums cross into telemetry. A legacy false is not proof of
       // population; unknown widgets/editors must remain explicitly unknown.
@@ -115,7 +123,8 @@
       else if(classificationCount<128){classified.set(node,classification);classificationCount++;}
       else data.truncated.fields=true;
     });
-    sample();sampler=setInterval(sample,250);deadline=setTimeout(()=>recorder.finish('duration'),30000);
+    sample();if(!active || diagnostics!==recorder)return;
+    sampler=setInterval(sample,options?.sampleMs ?? 250);deadline=setTimeout(()=>recorder.finish('duration'),30000);
   }
   function diagnosticMessage(payload) {
     const supported=Core.diagnosticGeneration==='diag-core-1' && DOM.diagnosticGeneration==='diag-dom-1' && typeof DOM.setDiagnosticClassification==='function';
@@ -124,7 +133,7 @@
     if(payload.type==='JIRA_TRIM_DIAGNOSTICS_PROBE')return {ok:true,diagnosticVersion:1,allowed:!!site && location.href===lastUrl,target:target()};
     if(payload.type==='JIRA_TRIM_DIAGNOSTICS_START') {
       if(location.href!==lastUrl || payload.expectedUrl!==location.href || JSON.stringify(payload.expectedTarget)!==JSON.stringify(target()) || !site || !Core.matchesSite(site,location.href))return fail('TARGET_CHANGED');
-      if(diagnostics)return fail('RECORDING_EXISTS');diagnosticStart();
+      if(diagnostics || enhancedDiagnostics?.isOpen)return fail('RECORDING_EXISTS');diagnosticStart();
       return {ok:true,diagnosticVersion:1,target:target(),recordingToken:diagnosticIdentity.recordingToken};
     }
     if(!diagnosticIdentity)return fail('NO_RECORDING');
@@ -135,7 +144,14 @@
     if(!['JIRA_TRIM_DIAGNOSTICS_STOP','JIRA_TRIM_DIAGNOSTICS_REPORT'].includes(payload.type))return fail('UNKNOWN_REQUEST');
     return {ok:true,diagnosticVersion:1,target:target(),recordingToken:diagnosticIdentity.recordingToken,recording:!!diagnostics,report:diagnostics?diagnostics.report():diagnosticResult};
   }
-  window.addEventListener('pagehide',diagnosticDiscard);
+  function disposeDiagnostics(){
+    // The particular factory instance owns its generations; disposal is local
+    // and must not enter the action queue or destroy a freshly opened panel.
+    const controller=enhancedDiagnostics;
+    try {controller?.dispose();}catch{/* Lifecycle cleanup must remain local. */}
+    diagnosticDiscard();
+  }
+  window.addEventListener('pagehide',disposeDiagnostics);
 
   function pageKey(value) {
     const url=new URL(value),issue=url.pathname.match(/\/(?:browse|issues)\/([A-Z][A-Z0-9_]*-\d+)(?:\/|$)/i)?.[1] || ((/\/issues\/?$/.test(url.pathname)||/\/projects\//.test(url.pathname))?url.searchParams.get('selectedIssue'):null);
@@ -197,9 +213,33 @@
     const anchor=DOM.field(event.target);
     if(anchor){if(DOM.isField(anchor)){trackField(anchor);dirtyFields.add(anchor);}scheduleApply();}
   },true);
+  function extensionUINode(node) {
+    const element=node?.nodeType===1?node:node?.parentElement;
+    if(!element)return false;
+    const selector='#jira-trim-root,#jira-trim-diagnostics-root';
+    if(element.closest(selector))return true;
+    // Shadow descendants are not native children of their host, including after
+    // removal. No reference to an active editor instance is needed for cleanup.
+    const host=element.getRootNode?.().host;
+    return !!host?.matches(selector);
+  }
+  function hostMutationRecords(records) {
+    const result=[];
+    for(const record of records) {
+      if(extensionUINode(record.target))continue;
+      if(record.type!=='childList'){result.push(record);continue;}
+      const addedNodes=Array.from(record.addedNodes).filter(node=>!extensionUINode(node));
+      const removedNodes=Array.from(record.removedNodes).filter(node=>!extensionUINode(node));
+      if(!addedNodes.length && !removedNodes.length)continue;
+      // Preserve mixed host/UI records; do not hide genuine native mutations.
+      result.push(addedNodes.length===record.addedNodes.length && removedNodes.length===record.removedNodes.length?record:{type:'childList',target:record.target,addedNodes,removedNodes});
+    }
+    return result;
+  }
   function observe() {
     if(observer) return;
-    observer=new MutationObserver(records=>{
+    observer=new MutationObserver(rawRecords=>{
+      const records=hostMutationRecords(rawRecords);
       diagnostics?.mutations(records);
       let relevant=false;
       for(const record of records) {
@@ -237,7 +277,7 @@
     observer.observe(document,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['data-testid','id','class','style','value','checked','selected','href','multiple','contenteditable','role','aria-expanded','data-read-view-fit-container-width','data-component-selector','aria-label','aria-valuenow','aria-valuetext','aria-selected','aria-hidden','aria-live','type']});
   }
   function closeEditor() {if(editor) {editor.destroy();editor=null;changed();}}
-  function deactivate(){cancelUpdate();resetFields();diagnosticDiscard();closeEditor();site=null;contextUrl=null;restore();observer?.disconnect();observer=null;style.remove();}
+  function deactivate(){cancelUpdate();resetFields();disposeDiagnostics();closeEditor();site=null;contextUrl=null;restore();observer?.disconnect();observer=null;style.remove();}
   function refresh() {
     const sequence=++refreshSequence,requestedUrl=location.href,epoch=navigationEpoch;
     const run=async()=>{try {
@@ -262,7 +302,7 @@
   }
   function urlChanged() {
     if(location.href===lastUrl) return;
-    cancelUpdate();resetFields();contextUrl=null;diagnosticDiscard();
+    cancelUpdate();resetFields();contextUrl=null;disposeDiagnostics();
     const previous=lastUrl;lastUrl=location.href;navigationEpoch++;closeEditor();restore();
     if(pageKey(previous)!==pageKey(lastUrl))activeMode='compact';
     changed();return refresh();
@@ -296,12 +336,25 @@
       if(!payload.expectedTarget)throw new Error('Page identity is missing. Try again.');
       if(payload.type==='JIRA_TRIM_SET_MODE')setMode(payload.mode);
       if(payload.type==='JIRA_TRIM_CYCLE_MODE')setMode(modes[(modes.indexOf(activeMode)+1)%modes.length]);
-      if(payload.type==='JIRA_TRIM_EDIT')openEditor();
+      if(payload.type==='JIRA_TRIM_EDIT'){
+        if(enhancedDiagnostics?.isOpen)throw new Error('Finish or close diagnostics before opening the editor.');
+        openEditor();
+      }
       return state();
     };
     const result=actions.then(run);actions=result.catch(()=>{});return result;
   }
   chrome.runtime.onMessage.addListener((payload,sender,respond)=>{
+    if(payload?.type?.startsWith('JIRA_TRIM_SESSION_')) {
+      if(sender.id!==chrome.runtime.id || sender.url!==chrome.runtime.getURL('background.js') || payload.protocolVersion!==2)return false;
+      const reply=result=>respond({...result,protocolVersion:2,configVersion:2});
+      if(!enhancedDiagnostics || Core.diagnosticGeneration!=='diag-core-1' || DOM.diagnosticGeneration!=='diag-dom-1' || typeof DOM.setDiagnosticClassification!=='function'){
+        reply({ok:false,diagnosticVersion:2,code:'RELOAD_REQUIRED'});return false;
+      }
+      const controller=enhancedDiagnostics,unavailable=()=>reply({ok:false,diagnosticVersion:2,error:'unavailable'});
+      try {Promise.resolve(controller.handle(payload)).then(reply,unavailable);}catch{unavailable();return false;}
+      return true;
+    }
     if(payload?.type?.startsWith('JIRA_TRIM_DIAGNOSTICS_')) {
       if(sender.id!==chrome.runtime.id || sender.url!==chrome.runtime.getURL('background.js') || payload.protocolVersion!==2)return false;
       respond({...diagnosticMessage(payload),protocolVersion:2,configVersion:2});return false;
@@ -310,9 +363,31 @@
     if(!trusted) return false;
     const reply=result=>respond({...result,protocolVersion:2,configVersion:2});
     if(payload.protocolVersion!==2){reply({ok:false,reloadRequired:true,error:'Reload this Jira tab after updating Jira Trim.'});return false;}
+    if(payload.type==='JIRA_TRIM_EDIT' && enhancedDiagnostics?.isOpen){reply({ok:false,error:'Finish or close diagnostics before opening the editor.'});return false;}
     if(payload.type==='JIRA_TRIM_REFRESH') {refresh().then(()=>reply(state()));return true;}
     if(!['JIRA_TRIM_GET_ACTIVE_STATE','JIRA_TRIM_SET_MODE','JIRA_TRIM_CYCLE_MODE','JIRA_TRIM_EDIT'].includes(payload.type))return false;
     queueAction(payload).then(reply,error=>reply({ok:false,error:error.message}));return true;
+  });
+  let enhancedDiagnostics=null;
+  if(typeof window.JiraTrimDiagnosticsController?.create==='function')enhancedDiagnostics=window.JiraTrimDiagnosticsController.create(window,{
+    getContext:()=>({allowed:!!site && location.href===lastUrl && contextUrl===lastUrl,url:location.href,target:target(),editorOpen:!!editor}),
+    isOwnNode:extensionUINode,
+    manifestVersion:chrome.runtime.getManifest?.().version,
+    async send(payload){
+      const result=await chrome.runtime.sendMessage({...payload,protocolVersion:2});
+      if(result?.protocolVersion!==2 || result?.configVersion!==2)throw new Error('unavailable');
+      // Typed failures are controller recovery signals, not generic exceptions.
+      return result;
+    },
+    startLegacy(options){
+      if(diagnostics)throw Object.assign(new Error('A diagnostic recording already exists.'),{code:'RECORDING_EXISTS'});
+      if(typeof options?.recordingToken!=='string' || !/^[0-9a-f]{32}$/.test(options.recordingToken))throw new Error('Invalid diagnostic recording token.');
+      if(options.sampleMs!==1000)throw new Error('Unsupported diagnostic sample interval.');
+      const {recordingToken,onFinish,onSampleCost}=options;
+      diagnosticStart({recordingToken,sampleMs:1000,onFinish,onSampleCost});return {recordingToken};
+    },
+    stopLegacy(reason){if(reason===null)diagnosticDiscard();else diagnostics?.finish(reason);},
+    readLegacy:()=>diagnostics?diagnostics.report():diagnosticResult
   });
   window.__jiraTrimController={protocolVersion:2,refresh};
   refresh();

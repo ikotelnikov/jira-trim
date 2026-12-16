@@ -25,12 +25,12 @@ test('real unpacked Settings Start/Stop/Download uses only passive controller me
 });
 test.before(async()=>{browser=await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_PATH,args:['--no-sandbox']});});
 test.after(async()=>browser?.close());
-async function fixture(body,{controlled=false}={}){
+async function fixture(body,{controlled=false,adapterShim=false}={}){
   const page=await browser.newPage();await page.route('https://jira.example/**',route=>route.fulfill({contentType:'text/html',body:'<!doctype html>'+body}));await page.goto('https://jira.example/browse/PRIVATE_URL-1');
   await page.evaluate(controlled=>{
     window.sent=[];window.listeners=[];window.diagTimers=new Set();window.diagTimerCalls=[];
     const interval=window.setInterval,timeout=window.setTimeout,clearI=window.clearInterval,clearT=window.clearTimeout;
-    window.setInterval=(fn,ms,...args)=>{const id=interval(fn,ms,...args);if(ms===250){diagTimers.add(id);diagTimerCalls.push(ms);window.sampleDiagnostic=fn;}return id;};
+    window.setInterval=(fn,ms,...args)=>{const id=interval(fn,ms,...args);if(ms===250 || ms===1000){diagTimers.add(id);diagTimerCalls.push(ms);window.sampleDiagnostic=fn;}return id;};
     window.engineJobs=new Map();let sequence=100000;
     window.setTimeout=(fn,ms,...args)=>{if(controlled && ms===60){const id=++sequence;engineJobs.set(id,()=>fn(...args));return id;}const id=timeout(fn,ms,...args);if(ms===30000){diagTimers.add(id);diagTimerCalls.push(ms);window.expireDiagnostic=fn;}return id;};
     window.clearInterval=id=>{diagTimers.delete(id);clearI(id);};window.clearTimeout=id=>{diagTimers.delete(id);if(!engineJobs.delete(id))clearT(id);};
@@ -40,10 +40,238 @@ async function fixture(body,{controlled=false}={}){
     window.startDiagnostic=async()=>{const probe=await deliver({type:'JIRA_TRIM_DIAGNOSTICS_PROBE'});window.diagTarget=probe.target;const started=await deliver({type:'JIRA_TRIM_DIAGNOSTICS_START',expectedTarget:probe.target,expectedUrl:location.href});window.recordingToken=started.recordingToken;return started;};
     window.readDiagnostic=type=>deliver({type:'JIRA_TRIM_DIAGNOSTICS_'+type,expectedTarget:diagTarget,recordingToken});
   },controlled);
+  // TEST-only factory seam: real Chrome DOM + mocked transport. The shim only
+  // captures production adapters; all recording below uses the real legacy code.
+  if(adapterShim)await page.evaluate(()=>{
+    window.sessionCalls=[];window.sessionDisposals=0;window.enhancedOpen=false;
+    window.JiraTrimDiagnosticsController={create(win,adapters){
+      window.legacyAdapters=adapters;window.factoryWindowMatches=win===window;
+      return {get isOpen(){return enhancedOpen;},get hasCapture(){return false;},
+        handle(payload){sessionCalls.push(payload);if(window.sessionFailure)return Promise.reject(new Error('PRIVATE failure'));if(window.sessionSyncFailure)throw new Error('PRIVATE sync failure');return Promise.resolve({ok:true,diagnosticVersion:2,protocolVersion:1,configVersion:1});},
+        dispose(){sessionDisposals++;enhancedOpen=false;adapters.stopLegacy(null);}};
+    }};
+  });
   for(const name of ['core.js','dom.js','editor.js','content.js'])await page.addScriptTag({path:path.join(ext,name)});
   await page.evaluate(()=>__jiraTrimController.refresh());return page;
 }
 const simple='<main><article><div style="padding:20px"><section data-testid="work-item-field.rich-text.PRIVATE_ID.unpinned-field"><label data-testid="PRIVATE.label">PRIVATE_LABEL</label><div id="value"></div></section></div></article><aside id="heartbeat"></aside></main>';
+test('TEST factory seam exposes passive context and real token-bound legacy sampling adapters (Chrome DOM/mocked transport)',async()=>{
+  const page=await fixture(simple,{controlled:true,adapterShim:true});try{
+    const result=await page.evaluate(()=>{
+      const a=window.legacyAdapters;if(!a)return {wired:false};
+      const sentBefore=sent.length,context=a.getContext(),costs=[],finishes=[];
+      const token='0123456789abcdef0123456789abcdef';
+      const started=a.startLegacy({recordingToken:token,sampleMs:1000,onSampleCost:ms=>costs.push(ms),onFinish:reason=>finishes.push({reason,report:a.readLegacy()})});
+      const initialCosts=costs.length,initial=a.readLegacy();a.readLegacy();
+      const readonlyCosts=costs.length;sampleDiagnostic();
+      a.stopLegacy('manual');a.stopLegacy('manual');sampleDiagnostic();
+      const report=a.readLegacy();
+      return {wired:true,factoryWindowMatches,context,started,initialCosts,readonlyCosts,costs,finishes,report,initial,timers:[...diagTimerCalls],remaining:diagTimers.size,sentDelta:sent.length-sentBefore,jobs:engineJobs.size,version:a.manifestVersion};
+    });
+    assert.equal(result.wired,true,'factory must receive the real legacy adapters');
+    assert.equal(result.factoryWindowMatches,true);assert.equal(result.context.allowed,true);assert.equal(result.context.editorOpen,false);assert.equal(result.context.url,'https://jira.example/browse/PRIVATE_URL-1');
+    assert.match(result.context.target.documentToken,/^[a-f0-9]{32}$/);assert.equal(result.version,'0.3.2');
+    assert.deepEqual(result.started,{recordingToken:'0123456789abcdef0123456789abcdef'});
+    assert.equal(result.initialCosts,1);assert.equal(result.readonlyCosts,1);assert.equal(result.costs.length,2);assert.ok(result.costs.every(ms=>Number.isFinite(ms)&&ms>=0));
+    assert.equal(result.finishes.length,1);assert.equal(result.finishes[0].reason,'manual');assert.deepEqual(result.finishes[0].report,result.report);assert.equal(result.report.reason,'manual');
+    assert.equal(result.report.stats.applies,0);assert.equal(result.initial.fields.length,1);assert.equal(result.sentDelta,0);assert.equal(result.jobs,0);
+    assert.equal(result.timers[0],1000);assert.equal(result.remaining,0);assert.equal(JSON.stringify(result.report).includes('PRIVATE'),false);
+  }finally{await page.close();}
+});
+test('TEST factory seam rejects invalid legacy start options without normalizing or replacing a recording',async()=>{
+  const page=await fixture(simple,{adapterShim:true});try{
+    const result=await page.evaluate(async()=>{
+      const a=legacyAdapters,token='0123456789abcdef0123456789abcdef',rejected=[];
+      for(const value of [undefined,null,123,token.toUpperCase(),' '+token,token+' ',token+'\n',token.slice(1)]){
+        try{a.startLegacy({recordingToken:value,sampleMs:1000});rejected.push(false);}catch{rejected.push(true);}
+      }
+      for(const sampleMs of [undefined,250,999,'1000']){
+        try{a.startLegacy({recordingToken:token,sampleMs});rejected.push(false);}catch{rejected.push(true);}
+      }
+      const before=[...diagTimerCalls];await startDiagnostic();let busy;
+      try{a.startLegacy({recordingToken:token,sampleMs:1000});}catch(error){busy=error.code;}
+      const retained=await readDiagnostic('REPORT');await readDiagnostic('STOP');
+      return {rejected,before,busy,retained,timers:diagTimerCalls,remaining:diagTimers.size};
+    });
+    assert.ok(result.rejected.every(Boolean),'invalid token/interval must throw before starting');assert.deepEqual(result.before,[]);
+    assert.equal(result.busy,'RECORDING_EXISTS');assert.equal(result.retained.ok,true);assert.equal(result.retained.recording,true);assert.notEqual(result.retained.recordingToken,'0123456789abcdef0123456789abcdef');
+    assert.deepEqual(result.timers,[250,30000]);assert.equal(result.remaining,0);
+  }finally{await page.close();}
+});
+test('TEST factory seam hook cancellation during the initial sample cannot revive timers; throwing hooks stay isolated',async()=>{
+  const page=await fixture(simple,{adapterShim:true});try{
+    const result=await page.evaluate(()=>{
+      const a=legacyAdapters,token='0123456789abcdef0123456789abcdef',finishes=[];
+      a.startLegacy({recordingToken:token,sampleMs:1000,onSampleCost(){a.stopLegacy(null);},onFinish(reason){finishes.push({reason,report:a.readLegacy()});}});
+      const cancelled={timers:diagTimers.size,report:a.readLegacy(),finishes:[...finishes]};
+      let costs=0,finished=0,finalReason;
+      a.startLegacy({recordingToken:token,sampleMs:1000,onSampleCost(){costs++;throw new Error('PRIVATE hook failure');},onFinish(reason){finished++;finalReason=reason;throw new Error('PRIVATE finish failure');}});
+      sampleDiagnostic();expireDiagnostic();expireDiagnostic();sampleDiagnostic();
+      return {cancelled,costs,finished,finalReason,timers:diagTimers.size,report:a.readLegacy()};
+    });
+    assert.deepEqual(result.cancelled,{timers:0,report:null,finishes:[{reason:null,report:null}]});
+    assert.equal(result.costs,2);assert.equal(result.finished,1);assert.equal(result.finalReason,'duration');assert.equal(result.timers,0);assert.equal(result.report.reason,'duration');
+  }finally{await page.close();}
+});
+test('TEST factory seam transport preserves typed recovery replies and rejects incompatible envelopes',async()=>{
+  const page=await fixture(simple,{adapterShim:true});try{
+    const result=await page.evaluate(async()=>{
+      const a=legacyAdapters;if(typeof a.send!=='function')return {wired:false};
+      const payloads=[];chrome.runtime.sendMessage=async payload=>{payloads.push(payload);return {ok:false,code:'DOCUMENT_CHANGED',protocolVersion:2,configVersion:2};};
+      const typed=await a.send({type:'JIRA_TRIM_SESSION_FENCE',protocolVersion:1,recordingToken:'0123456789abcdef0123456789abcdef'});
+      let incompatible=false;chrome.runtime.sendMessage=async()=>({ok:true,protocolVersion:2,configVersion:1});
+      try{await a.send({type:'JIRA_TRIM_SESSION_REPORT'});}catch{incompatible=true;}
+      const owned=document.createElement('div');owned.id='jira-trim-diagnostics-root';const shadow=owned.attachShadow({mode:'open'}),child=document.createElement('span');shadow.append(child);
+      return {wired:true,typed,payloads,incompatible,own:[a.isOwnNode(owned),a.isOwnNode(child),a.isOwnNode(document.body)]};
+    });
+    assert.equal(result.wired,true);assert.deepEqual(result.typed,{ok:false,code:'DOCUMENT_CHANGED',protocolVersion:2,configVersion:2});
+    assert.deepEqual(result.payloads,[{type:'JIRA_TRIM_SESSION_FENCE',protocolVersion:2,recordingToken:'0123456789abcdef0123456789abcdef'}]);assert.equal(result.incompatible,true);assert.deepEqual(result.own,[true,true,false]);
+  }finally{await page.close();}
+});
+test('TEST factory seam SESSION route accepts only exact worker/protocol, stays passive and closes errors',async()=>{
+  const page=await fixture(simple,{controlled:true,adapterShim:true});try{
+    const result=await page.evaluate(async()=>{
+      const before=sent.length;let denied=0;
+      for(const sender of [{id:'other',url:chrome.runtime.getURL('background.js')},{id:'probe',url:location.href},{id:'probe',url:chrome.runtime.getURL('options.html')},{id:'probe',url:chrome.runtime.getURL('background.js/evil')}])listeners[0]({type:'JIRA_TRIM_SESSION_OPEN',protocolVersion:2},sender,()=>denied++);
+      listeners[0]({type:'JIRA_TRIM_SESSION_OPEN',protocolVersion:1},{id:'probe',url:chrome.runtime.getURL('background.js')},()=>denied++);
+      const replies=[];for(const name of ['PROBE','OPEN','FENCE','REPORT','DISCARD'])replies.push(await deliver({type:'JIRA_TRIM_SESSION_'+name}));
+      sessionFailure=true;const asyncError=await deliver({type:'JIRA_TRIM_SESSION_OPEN'});sessionFailure=false;sessionSyncFailure=true;const syncError=await deliver({type:'JIRA_TRIM_SESSION_OPEN'});
+      return {denied,replies,calls:sessionCalls.map(p=>p.type),sentDelta:sent.length-before,jobs:engineJobs.size,timers:diagTimerCalls,asyncError,syncError};
+    });
+    assert.equal(result.denied,0);assert.equal(result.calls.length,7,'all authorized session messages go directly to the factory controller');
+    assert.ok(result.replies.every(reply=>reply.ok&&reply.diagnosticVersion===2&&reply.protocolVersion===2&&reply.configVersion===2));
+    assert.deepEqual(result.asyncError,{ok:false,diagnosticVersion:2,error:'unavailable',protocolVersion:2,configVersion:2});assert.deepEqual(result.syncError,result.asyncError);
+    assert.equal(result.sentDelta,0);assert.equal(result.jobs,0);assert.deepEqual(result.timers,[]);
+  }finally{await page.close();}
+});
+test('SESSION messages require reload on legacy-only or incompatible tabs without refreshing',async()=>{
+  for(const adapterShim of [false,true]){
+    const page=await fixture(simple,{adapterShim});try{
+      const result=await page.evaluate(async incompatible=>{
+        const before=sent.length;if(incompatible)JiraTrimDOM.diagnosticGeneration='old';
+        const reply=await deliver({type:'JIRA_TRIM_SESSION_PROBE'});return {reply,sentDelta:sent.length-before,calls:window.sessionCalls?.length||0};
+      },adapterShim);
+      assert.deepEqual(result.reply,{ok:false,diagnosticVersion:2,code:'RELOAD_REQUIRED',protocolVersion:2,configVersion:2});assert.equal(result.sentDelta,0);assert.equal(result.calls,0);
+    }finally{await page.close();}
+  }
+});
+test('TEST factory seam lifecycle disposes locally and stale recorder callbacks cannot clear a reopened capture',async()=>{
+  for(const lifecycle of ['pagehide','navigation','deactivate']){
+    const page=await fixture(simple,{adapterShim:true});try{
+      const result=await page.evaluate(async lifecycle=>{
+        const a=legacyAdapters,token='0123456789abcdef0123456789abcdef',finishes=[];
+        enhancedOpen=true;a.startLegacy({recordingToken:token,sampleMs:1000,onFinish:reason=>finishes.push(reason)});
+        const oldSample=sampleDiagnostic,oldDeadline=expireDiagnostic;let passiveChanged;
+        if(lifecycle==='pagehide')dispatchEvent(new Event('pagehide'));
+        if(lifecycle==='navigation'){history.pushState({},'','/browse/OTHER-2');const before=sent.length;passiveChanged={allowed:a.getContext().allowed,sentDelta:sent.length-before};dispatchEvent(new PopStateEvent('popstate'));}
+        if(lifecycle==='deactivate'){site=null;await __jiraTrimController.refresh();}
+        const cleaned={disposals:sessionDisposals,open:enhancedOpen,timers:diagTimers.size,report:a.readLegacy(),finishes:[...finishes]};
+        if(lifecycle==='deactivate')site={id:'PRIVATE_CONFIG',baseUrl:location.origin,scope:'issues',enabled:true,profiles:{compact:{rules:[]},custom:{rules:[]}}};
+        await __jiraTrimController.refresh();enhancedOpen=true;
+        a.startLegacy({recordingToken:'abcdef0123456789abcdef0123456789',sampleMs:1000});oldSample();oldDeadline();
+        const reopened={open:enhancedOpen,disposals:sessionDisposals,reason:a.readLegacy()?.reason,timers:diagTimers.size};a.stopLegacy(null);
+        return {cleaned,reopened,passiveChanged};
+      },lifecycle);
+      assert.deepEqual(result.cleaned,{disposals:1,open:false,timers:0,report:null,finishes:[null]},lifecycle);
+      assert.deepEqual(result.reopened,{open:true,disposals:1,reason:'recording',timers:2},lifecycle);
+      if(lifecycle==='navigation')assert.deepEqual(result.passiveChanged,{allowed:false,sentDelta:0});
+    }finally{await page.close();}
+  }
+});
+test('TEST factory seam open diagnostics guards editor/legacy start while explicit mode changes retain UI and capture',async()=>{
+  const page=await fixture(simple,{adapterShim:true});try{
+    const result=await page.evaluate(async()=>{
+      site.profiles.compact.rules.push({id:'synthetic-rule',enabled:true,label:'Synthetic target',mode:'block',locator:{kind:'id',value:'value'},ancestors:0});await __jiraTrimController.refresh();
+      const target=legacyAdapters.getContext().target;
+      await deliver({type:'JIRA_TRIM_EDIT',expectedTarget:target});
+      const host=document.getElementById('jira-trim-root');host.shadowRoot.querySelector('[aria-label="Restore Synthetic target"]').click();
+      enhancedOpen=true;const before=sent.length;
+      const edit=await deliver({type:'JIRA_TRIM_EDIT',expectedTarget:target});
+      const legacy=await startDiagnostic();
+      const passiveDelta=sent.length-before;if(legacy.ok)legacyAdapters.stopLegacy(null);
+      legacyAdapters.startLegacy({recordingToken:'0123456789abcdef0123456789abcdef',sampleMs:1000});
+      const mode=await deliver({type:'JIRA_TRIM_SET_MODE',mode:'custom',expectedTarget:target});
+      const cycle=await deliver({type:'JIRA_TRIM_CYCLE_MODE',expectedTarget:target});
+      await deliver({type:'JIRA_TRIM_SET_MODE',mode:'compact',expectedTarget:target});
+      const snapshot={edit,legacy,passiveDelta,mode:mode.mode,cycle:cycle.mode,sameEditor:host===document.getElementById('jira-trim-root'),undoEnabled:!host.shadowRoot.querySelector('[data-testid="trim-undo"]').disabled,editorOpen:legacyAdapters.getContext().editorOpen,open:enhancedOpen,disposals:sessionDisposals,report:legacyAdapters.readLegacy(),timers:diagTimers.size};
+      legacyAdapters.stopLegacy(null);return snapshot;
+    });
+    assert.equal(result.edit.ok,false);assert.equal(result.edit.error,'Finish or close diagnostics before opening the editor.');assert.equal(result.legacy.code,'RECORDING_EXISTS');assert.equal(result.passiveDelta,0);
+    assert.equal(result.sameEditor,true);assert.equal(result.undoEnabled,true);assert.equal(result.editorOpen,true);assert.equal(result.open,true);assert.equal(result.disposals,0);assert.equal(result.report.reason,'recording');assert.equal(result.timers,2);assert.equal(result.mode,'custom');assert.equal(result.cycle,'showAll');
+  }finally{await page.close();}
+});
+test('TEST factory seam diagnostics opened during a pending editor action still fences the editor',async()=>{
+  const page=await fixture(simple,{adapterShim:true});try{
+    const result=await page.evaluate(async()=>{
+      const original=chrome.runtime.sendMessage;let release;
+      chrome.runtime.sendMessage=payload=>payload.type==='JIRA_TRIM_GET_CONTEXT'?new Promise(resolve=>{release=()=>original(payload).then(resolve);}):original(payload);
+      const edit=deliver({type:'JIRA_TRIM_EDIT',expectedTarget:legacyAdapters.getContext().target});
+      await Promise.resolve();await Promise.resolve();enhancedOpen=true;release();
+      const reply=await edit;return {reply,editorOpen:legacyAdapters.getContext().editorOpen,open:enhancedOpen};
+    });
+    assert.equal(result.reply.ok,false);assert.equal(result.reply.error,'Finish or close diagnostics before opening the editor.');assert.equal(result.editorOpen,false);assert.equal(result.open,true);
+  }finally{await page.close();}
+});
+test('TEST factory seam dispatches SESSION before synchronous lifecycle cleanup, not through a deferred action',async()=>{
+  const page=await fixture(simple,{adapterShim:true});try{
+    const result=await page.evaluate(async()=>{
+      const pending=deliver({type:'JIRA_TRIM_SESSION_OPEN'}),handledBeforeCleanup=sessionCalls.length;
+      dispatchEvent(new Event('pagehide'));
+      return {handledBeforeCleanup,reply:await pending,disposals:sessionDisposals};
+    });
+    assert.equal(result.handledBeforeCleanup,1,'an accepted OPEN must reach its instance before a local pagehide can dispose it');assert.equal(result.disposals,1);assert.equal(result.reply.ok,true);
+  }finally{await page.close();}
+});
+test('diagnostic UI roots do not schedule manual-rule applies or pollute mutation telemetry',async()=>{
+  const page=await fixture('<main><article><div id="stable-native">Synthetic retained target</div></article></main>',{controlled:true});
+  try{
+    await page.evaluate(async()=>{
+      site.profiles.compact.rules.push({id:'synthetic-rule',enabled:true,label:'Synthetic target',mode:'block',locator:{kind:'id',value:'stable-native'},ancestors:0});
+      await __jiraTrimController.refresh();engineJobs.clear();
+      await startDiagnostic();
+      for(const id of ['jira-trim-root','jira-trim-diagnostics-root']){
+        const owned=document.createElement('div');owned.id=id;document.body.append(owned);owned.remove();
+      }
+      await new Promise(resolve=>requestAnimationFrame(resolve));
+    });
+    const result=await page.evaluate(async()=>({report:(await readDiagnostic('REPORT')).report,pending:engineJobs.size}));
+    assert.equal(result.pending,0,'mounting/removing owned UI must not force a manual-rule reconciliation');
+    assert.equal(result.report.stats.requests,0);
+    assert.deepEqual(result.report.mutations,[],'owned UI mutations must not enter host telemetry');
+  }finally{await page.close();}
+});
+test('mixed host and diagnostic UI mutations retain native liveness and hiding-style recovery',async()=>{
+  const page=await fixture('<main><article><div id="stable-native">Synthetic retained target</div><section id="mixed-native"></section></article></main>',{controlled:true});
+  try{
+    await page.evaluate(async()=>{
+      site.profiles.compact.rules.push({id:'synthetic-rule',enabled:true,label:'Synthetic target',mode:'block',locator:{kind:'id',value:'stable-native'},ancestors:0});
+      await __jiraTrimController.refresh();engineJobs.clear();await startDiagnostic();
+      const owned=document.createElement('div');owned.id='jira-trim-diagnostics-root';
+      const host=document.createElement('span');host.textContent='Synthetic native mutation';
+      document.getElementById('mixed-native').append(owned,host);
+      await new Promise(resolve=>requestAnimationFrame(resolve));
+    });
+    const added=await page.evaluate(async()=>({report:(await readDiagnostic('REPORT')).report,pending:engineJobs.size}));
+    assert.equal(added.pending,1);assert.equal(added.report.stats.requests,1);
+    assert.equal(added.report.mutations.filter(item=>item.type==='childList').reduce((n,item)=>n+item.count,0),1);
+    await page.evaluate(async()=>{
+      const jobs=[...engineJobs.values()];engineJobs.clear();for(const job of jobs)job();
+      document.getElementById('mixed-native').replaceChildren();
+      await new Promise(resolve=>requestAnimationFrame(resolve));
+    });
+    const removed=await page.evaluate(async()=>({report:(await readDiagnostic('REPORT')).report,pending:engineJobs.size}));
+    assert.equal(removed.pending,1);assert.equal(removed.report.stats.requests,2);
+    assert.equal(removed.report.mutations.filter(item=>item.type==='childList').reduce((n,item)=>n+item.count,0),2);
+    await page.evaluate(async()=>{
+      const jobs=[...engineJobs.values()];engineJobs.clear();for(const job of jobs)job();
+      document.getElementById('jira-trim-style').remove();
+      await new Promise(resolve=>requestAnimationFrame(resolve));
+    });
+    assert.equal(await page.evaluate(()=>engineJobs.size),1,'a removed hiding stylesheet is genuine liveness work, not owned UI noise');
+    await page.evaluate(()=>{const jobs=[...engineJobs.values()];engineJobs.clear();for(const job of jobs)job();});
+    assert.equal(await page.evaluate(()=>document.getElementById('jira-trim-style')?.isConnected),true);
+  }finally{await page.close();}
+});
 test('idle diagnostics have no timers; passive start/read/stop never refresh, apply or expose private data',async()=>{
   const page=await fixture(simple);try{
     assert.deepEqual(await page.evaluate(()=>diagTimerCalls),[]);

@@ -7,6 +7,12 @@ The directly loadable MV3 runtime lives in `extension/` and has no external runt
 - `background.js`: TRUSTED_CONTEXTS startup readiness, atomic v1→v2 migration, serialized durable writes/CAS, separate active-tab routing FIFO, current document/URL/grant checks, registration reconciliation, native command routing and state invalidation broadcasts.
 - `content.js`: authoritative transient mode, document token/navigation epoch, marker reconciliation, observer/input handling, fresh-context/session fences and two-draft editor ownership.
 - `editor.js`: isolated English toolbar, profile tabs, chronological draft Undo, Show all selection carryover, atomic Done and Cancel-all.
+- `diagnostics-performance.js`: explicit-start bounded page-performance producer and closed numeric sanitizer; common recording boundary with the legacy Trim sampler.
+- `diagnostics-targets.js`: consented bounded structures, literal comments, original-node WeakRefs and nonce/revision-guarded isolated-world bridge. Private executable inventory never enters ordinary snapshots.
+- `diagnostics-panel.js` / `diagnostics-controller.js`: closed-shadow bottom dock, read-only picker and explicit Ready/Start/Stop/annotation/review orchestration, with no raw source bytes in Jira's DOM.
+- `diagnostics-debugger.js`: worker-only, post-recording native Chrome source collector. Quiet DOM mapping precedes Debugger activation; typed failures and cleanup ownership fence stale/native pending work.
+- `diagnostics-policy.js` / `diagnostics-session.js`: closed report reconstruction, trusted-only whole-source incorporation and native document/session/revision authority. Immutable private artifacts are capped by encoded bytes.
+- `diagnostics-review.html/js/css`: private extension-only exact JSON/source review, lifecycle cleanup and fresh-fenced same-byte local download; no web-accessible resource or upload endpoint.
 - Popup/options: actual mode and assigned shortcut display, independent profile/site/rule settings, onboarding and native shortcut settings link.
 
 ## Storage and protocol
@@ -25,7 +31,15 @@ Field discovery accepts unpinned, pinned, admin-pinned and user-pinned suffixes,
 
 Ordinary updates maintain a field/identity index, dirty set and automatic-target cache. A non-resetting 60 ms deadline coalesces requests without waiting for a quiet page; only dirty anchors are reclassified. Actual duplicate identities invalidate all affected peers. Spacing-parent and ancestor-safety changes revalidate cached boundaries, while unrelated outside-field churn does not perform global rediscovery/classification. Manual locators are resolved afresh and unioned with automatic targets; unconditional manual intent may hide a populated field. Initial/context/mode/draft actions may perform authoritative full reconciliation. Deactivation/navigation cancel pending batches. See [the complete engine contract](value-focused-engine.md).
 
-The passive recorder uses the existing closed metadata-only schema. Classifier unknowns remain unknown in reports; scheduling requests can coalesce into one apply, and `resets` stays zero because deadlines no longer restart.
+The legacy passive recorder uses the existing closed metadata-only schema. Classifier unknowns remain unknown in reports; scheduling requests can coalesce into one apply, and `resets` stays zero because deadlines no longer restart. Session diagnostics reuse that producer without changing engine policy, using a one-second sampling interval for session-v2 versus the original 250 ms legacy cadence.
+
+## Diagnostic isolation and ownership
+
+The separate `JIRA_TRIM_SESSION_…` protocol keeps configuration/transport version 2 and leaves `JIRA_TRIM_DIAGNOSTICS_…` schema-v1 compatibility intact. Options OPEN only creates Ready UI on a freshly authorized selected top-frame document. Explicit Start creates an in-memory capture, binds the native sender document ID plus document token/navigation epoch/recording token, and starts the common maximum 30-second measurement. Extension-owned overlays/roots are filtered before both telemetry and engine mutation relevance; genuine mixed host changes and hiding-style recovery still run.
+
+After Stop, consented marks/comments use bounded structural snapshots and original-node identity, including targets ineligible for hiding rules. Native CHANGED invalidates old source/review generations without discarding the edited capture or extending its absolute lifetime. COLLECT additionally proves current consent, mark revisions/IDs and a one-shot nonce; zero-mark PREVIEW proves stopped metrics and empty IDs without source authority or attachment. Numeric report fields never accept caller-supplied source text. Only trusted collector results can add complete already-loaded eligible MAIN-world files; unsupported, omitted or stale sources remain typed states.
+
+Native navigation, tab close, permission/config changes and cancellation invalidate immediately, outside the legacy action queue. Late work cannot clear replacement ownership or publish stale bytes. Even a settled collector failure cannot publish an artifact while native cleanup is still busy. Private review READ includes native owner-tab control metadata and an exact six-field capture/artifact tuple; subsequent ACK/PING/download fences echo that tuple. Source bytes are never sent back to content. Download uses the same immutable serialization, not a regenerated report. See [the approved session contract](session-diagnostics.md) for privacy, limits and manual-sharing semantics.
 
 ## Evidence boundaries
 

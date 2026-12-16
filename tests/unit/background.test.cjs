@@ -20,6 +20,35 @@ const config = ()=>({version:2, sites:[{id:'one',baseUrl:'https://jira.example',
 const extensionSender = {id:'test-id',url:'chrome-extension://test-id/options.html'};
 const contentSender = {id:'test-id',url:'https://jira.example/browse/ABC-1',frameId:0,tab:{id:7}};
 
+test('enhanced session OPEN uses the passive worker route without legacy capture, refresh or injection',async()=>{
+  const h=harness(config()),target={documentToken:'c'.repeat(32),navigationEpoch:0},activated=[];
+  h.chrome.tabs.update=async(id,change)=>{activated.push({id,change});};
+  h.chrome.tabs.sendMessage=async(id,message,options)=>{
+    h.calls.messages.push({id,message,options});
+    return {ok:true,diagnosticVersion:2,allowed:true,editorOpen:false,target};
+  };
+  for(const sender of [contentSender,{...extensionSender,id:'other'},{...extensionSender,url:'chrome-extension://test-id/popup.html'}])assert.equal((await h.send({type:'JIRA_TRIM_SESSION_OPEN',tabId:7},sender)).ok,false);
+  const result=await h.send({type:'JIRA_TRIM_SESSION_OPEN',tabId:7},extensionSender);
+  assert.equal(result.ok,true);
+  assert.deepEqual(h.calls.messages.map(call=>call.message.type),['JIRA_TRIM_SESSION_PROBE','JIRA_TRIM_SESSION_OPEN']);
+  assert.ok(h.calls.messages.every(call=>call.options.frameId===0));
+  assert.deepEqual(JSON.parse(JSON.stringify(activated)),[{id:7,change:{active:true}}]);
+  assert.equal(h.calls.injected.length,0);assert.equal(h.calls.writes.length,0);
+});
+
+for(const event of ['loading','url','close','permission','config'])test('enhanced native '+event+' invalidation is immediate and independent of the legacy diagnostic queue',async()=>{
+  const h=harness(config()),capture={documentToken:'d'.repeat(32),navigationEpoch:0,recordingToken:'e'.repeat(32)},sender={...contentSender,documentId:'native-session-document'};
+  h.chrome.tabs.sendMessage=async()=>({ok:true,diagnosticVersion:2,target:{documentToken:capture.documentToken,navigationEpoch:0},recordingToken:capture.recordingToken,phase:'starting',measurementStopped:false,consent:false,markRevision:0,consentRevision:0,markIds:[]});
+  assert.equal((await h.send({type:'JIRA_TRIM_SESSION_BIND',capture},sender)).ok,true);
+  if(event==='loading')h.listeners.tabUpdated(7,{status:'loading'});
+  if(event==='url')h.listeners.tabUpdated(7,{url:'https://jira.example/browse/OTHER-2'});
+  if(event==='close')h.listeners.tabRemoved(7);
+  if(event==='permission')h.listeners.removed();
+  if(event==='config')h.listeners.change({jiraTrimConfig:{newValue:config()}},'local');
+  const after=await h.send({type:'JIRA_TRIM_SESSION_CANCEL',capture},sender);
+  assert.equal(after.code,'RESTART_REQUIRED','the enhanced owner is gone before queued legacy invalidation drains');
+});
+
 test('passive diagnostics require exact Settings sender and start without active-state routing or injection',async()=>{
   const h=harness(config()),target={documentToken:'a'.repeat(32),navigationEpoch:0};
   h.chrome.tabs.sendMessage=async(id,message,options)=>{
@@ -219,6 +248,10 @@ test('approved sites register document-start scripts and changes refresh existin
   assert.equal((await setConfig(h,config())).ok,true);
   const registered=h.calls.registered.at(-1);
   assert.equal(registered.runAt,'document_start');
+  for(const name of ['core.js','dom.js','editor.js','diagnostics-performance.js','diagnostics-policy.js','diagnostics-targets.js','diagnostics-panel.js','diagnostics-controller.js','content.js'])assert.ok(registered.js.includes(name),'runtime dependency is registered: '+name);
+  assert.equal(registered.js[0],'core.js');assert.equal(registered.js.at(-1),'content.js');
+  assert.equal(registered.js.includes('diagnostics-debugger.js'),false,'privileged source collector stays worker-only');
+  assert.deepEqual(Array.from(h.calls.injected.find(call=>call.target.tabId===7).files),Array.from(registered.js),'reinjection uses the same dependency order');
   assert.deepEqual(Array.from(registered.matches),['https://jira.example/*']);
   assert.equal(h.stored.jiraTrimConfig.sites.length,1);
   assert.ok(h.calls.injected.some(c=>c.target.tabId===7));

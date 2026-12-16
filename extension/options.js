@@ -81,9 +81,11 @@
   chrome.commands.getAll().then(commands=>{find('trim-shortcut').textContent=commands.find(command=>command.name==='cycle-mode')?.shortcut || 'Unassigned';}).catch(()=>{find('trim-shortcut').textContent='Unavailable';});
   // Diagnostics have their own passive route. Never reuse popup state reads.
   const diagnosticTabs=find('trim-diagnostics-tabs'),diagnosticStatus=find('trim-diagnostics-status');
+  const sessionOpen=find('trim-session-open'),sessionStatus=find('trim-session-status');
   const diagnosticStartButton=find('trim-diagnostics-start'),diagnosticStopButton=find('trim-diagnostics-stop'),diagnosticDownloadButton=find('trim-diagnostics-download'),diagnosticRefreshButton=find('trim-diagnostics-refresh');
   let diagnosticCapture=null,diagnosticRunning=false,diagnosticStopped=false,diagnosticBusy=false,diagnosticDeadline=null;
   function diagnosticControls(){
+    sessionOpen.disabled=diagnosticBusy || diagnosticRunning || !diagnosticTabs.value;
     diagnosticTabs.disabled=diagnosticBusy || diagnosticRunning;
     diagnosticStartButton.disabled=diagnosticBusy || diagnosticRunning || !!diagnosticCapture && !diagnosticStopped || !diagnosticTabs.value;
     diagnosticStopButton.disabled=diagnosticBusy || !diagnosticCapture;
@@ -103,6 +105,13 @@
     if(Array.from(diagnosticTabs.options).some(option=>option.value===previous))diagnosticTabs.value=previous;
     if(!diagnosticTabs.options.length)diagnosticStatus.textContent='No currently approved Jira tabs. Open an approved issue page, then refresh tabs.';
   }
+  sessionOpen.onclick=()=>diagnosticAction(async()=>{
+    sessionStatus.textContent='Opening the recorder on the approved tab…';
+    try{
+      await send({type:'JIRA_TRIM_SESSION_OPEN',tabId:Number(diagnosticTabs.value)});
+      sessionStatus.textContent='Recorder opened. Start measurement in the Jira tab; opening it did not begin recording.';
+    }catch(error){sessionStatus.textContent='Could not open the recorder. Reload the approved Jira tab and try again.';throw error;}
+  });
   diagnosticTabs.onchange=diagnosticControls;
   diagnosticRefreshButton.onclick=()=>diagnosticAction(diagnosticList);
   diagnosticStartButton.onclick=()=>diagnosticAction(async()=>{

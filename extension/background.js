@@ -1,6 +1,12 @@
 'use strict';
 importScripts('core.js');
+importScripts('diagnostics-performance.js');
+importScripts('diagnostics-policy.js');
+importScripts('diagnostics-targets.js');
+importScripts('diagnostics-debugger.js');
+importScripts('diagnostics-session.js');
 const Core = globalThis.JiraTrimCore;
+const CONTENT_FILES=Object.freeze(['core.js','dom.js','editor.js','diagnostics-performance.js','diagnostics-policy.js','diagnostics-targets.js','diagnostics-panel.js','diagnostics-controller.js','content.js']);
 const KEY = 'jiraTrimConfig';
 // Content scripts cannot read or write storage directly.
 const upgrade=()=>({ok:false,code:'UPGRADE_REQUIRED',reloadRequired:true,error:'Jira Trim was updated. Reload this Jira tab or settings page before configuring it.'});
@@ -41,6 +47,16 @@ const ready=serialized(async()=>{
 });
 // Keep initialization failures observable to callers without an unhandled rejection.
 ready.catch(()=>{});
+// Enhanced diagnostics has independent ownership/cancellation. Its factories are
+// inert; the debugger is never attached by startup, host approval or passive OPEN.
+let enhancedSessions;
+const sourceCollector=globalThis.JiraTrimDiagnosticsDebugger.create(chrome,{authorize:request=>enhancedSessions.authorize(request)});
+const diagnosticMetadata=()=>({manifestVersion:chrome.runtime.getManifest?.()?.version});
+enhancedSessions=globalThis.JiraTrimDiagnosticsSession.create(chrome,{
+  allowedTab:diagnosticTab,collector:sourceCollector,
+  sanitizeBase:raw=>globalThis.JiraTrimDiagnosticsPolicy.base(raw,diagnosticMetadata()),
+  assemble:(base,source)=>globalThis.JiraTrimDiagnosticsPolicy.assemble(base,source,diagnosticMetadata())
+});
 const routedTypes=['JIRA_TRIM_GET_ACTIVE_STATE','JIRA_TRIM_SET_MODE','JIRA_TRIM_CYCLE_MODE','JIRA_TRIM_EDIT'];
 let routing=Promise.resolve();
 function broadcastState(){return chrome.runtime.sendMessage({type:'JIRA_TRIM_ACTIVE_STATE_CHANGED',protocolVersion:2}).catch(()=>{});}
@@ -137,6 +153,7 @@ function queueDiagnostics(message){return queueDiagnosticWork(()=>diagnosticRout
 async function handle(message,sender) {
   if (!message || typeof message.type !== 'string') throw new Error('Invalid request.');
   if(message.protocolVersion!==2 || message.type==='JIRA_TRIM_SAVE_RULES')return upgrade();
+  if(message.type.startsWith('JIRA_TRIM_SESSION_'))return enhancedSessions.handle(message,sender);
   if(message.type.startsWith('JIRA_TRIM_DIAGNOSTICS_')) {
     if(sender.id!==chrome.runtime.id || sender.url!==chrome.runtime.getURL('options.html'))return diagnosticFailure('INVALID_SENDER');
     return queueDiagnostics(message);
@@ -190,7 +207,7 @@ function syncSites() {
       const origin=new URL(site.baseUrl).origin+'/*';
       if (!origins.includes(origin) && await chrome.permissions.contains({origins:[origin]})) origins.push(origin);
     }
-    const desired=origins.sort().map((origin,index)=>({id:'jira-trim-'+index,matches:[origin],js:['core.js','dom.js','editor.js','content.js'],runAt:'document_start',allFrames:false,persistAcrossSessions:true}));
+    const desired=origins.sort().map((origin,index)=>({id:'jira-trim-'+index,matches:[origin],js:CONTENT_FILES,runAt:'document_start',allFrames:false,persistAcrossSessions:true}));
     const old=(await chrome.scripting.getRegisteredContentScripts()).filter(script=>script.id.startsWith('jira-trim-'));
     const same=(left,right)=>left?.id===right.id && left.runAt===right.runAt && JSON.stringify(left.matches)===JSON.stringify(right.matches) && JSON.stringify(left.js)===JSON.stringify(right.js);
     const obsolete=old.filter(script=>!desired.some(target=>same(script,target)));
@@ -204,7 +221,7 @@ function syncSites() {
       const origin=(()=>{try{return new URL(tab.url).origin+'/*';}catch{return null;}})();
       if (origin && origins.includes(origin)) {
         try {
-          await chrome.scripting.executeScript({target:{tabId:tab.id},files:['core.js','dom.js','editor.js','content.js']});
+          await chrome.scripting.executeScript({target:{tabId:tab.id},files:CONTENT_FILES});
           await chrome.tabs.sendMessage(tab.id,{type:'JIRA_TRIM_REFRESH',protocolVersion:2});
         } catch { /* A tab may close or navigate during synchronization. */ }
       }
@@ -212,15 +229,17 @@ function syncSites() {
   };
   const result=syncing.then(run); syncing=result.catch(console.error); return result;
 }
-chrome.storage.onChanged.addListener((changes,area)=>{if(area==='local'&&changes[KEY]) {queueDiagnosticWork(invalidateDiagnostics).catch(()=>{});syncSites().catch(console.error);}});
+chrome.storage.onChanged.addListener((changes,area)=>{if(area==='local'&&changes[KEY]) {enhancedSessions.onConfigChanged();queueDiagnosticWork(invalidateDiagnostics).catch(()=>{});syncSites().catch(console.error);}});
 chrome.commands.onCommand.addListener(command=>{if(command==='cycle-mode')return routeActive({type:'JIRA_TRIM_CYCLE_MODE'}).catch(console.error);});
 chrome.permissions.onAdded.addListener(()=>syncSites().catch(console.error));
-chrome.permissions.onRemoved.addListener(()=>{queueDiagnosticWork(invalidateDiagnostics).catch(()=>{});return syncSites().catch(console.error);});
+chrome.permissions.onRemoved.addListener(()=>{enhancedSessions.onPermissionRemoved();queueDiagnosticWork(invalidateDiagnostics).catch(()=>{});return syncSites().catch(console.error);});
 chrome.tabs.onUpdated?.addListener((id,change)=>{
+  enhancedSessions.onTabUpdated(id,change);
   const session=diagnosticSession;
   if(session?.tabId===id && (change.url || change.status==='loading'))queueDiagnosticWork(()=>{if(diagnosticSession===session)return discardDiagnostics();}).catch(()=>{});
 });
 chrome.tabs.onRemoved?.addListener(id=>{
+  enhancedSessions.onTabRemoved(id);
   const session=diagnosticSession;
   if(session?.tabId===id)queueDiagnosticWork(()=>{if(diagnosticSession===session)return discardDiagnostics();}).catch(()=>{});
 });

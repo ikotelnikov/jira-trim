@@ -22,17 +22,27 @@ Ordinary changes reconcile affected fields with a non-resetting 60 ms scheduling
 
 The independent synthetic 40-field regression matrix covers 33 proven empty fields, six populated fields and one conservatively visible unknown. It preserves sanitized native renderer structures; this is not authenticated live Jira acceptance. See [the engine contract](docs/value-focused-engine.md).
 
-## Local diagnostics
+## Session diagnostics (0.5.0)
 
-The recorder introduced by diagnostic-only release 0.3.2 remains available. Recording is off by default, local and in memory only; there are no new permissions, storage writes or telemetry. Recording controls remain passive; normal engine updates now continue during recording.
+The opt-in recorder observes **whole-page performance as well as Jira Trim work**. It does not repair hiding, implement requested behaviors or speed up Jira by itself. Reports stay in volatile memory during the bounded active session; nothing is uploaded automatically or stored in extension configuration.
 
-1. After updating in place, reload the extension **and** Jira tab.
-2. Open the extension's **Options/Settings directly** from Chrome's extension management or its icon's context menu. Do not open the normal popup during recording: that popup can force an apply and mask the scheduling defect.
-3. Keep this Settings tab open. In **Diagnostics**, refresh the tab list, select an approved Jira tab, and start recording.
-4. Return to Jira and reproduce the jumping/missing hiding for up to 30 seconds. Return to the **same Settings tab**, click **Stop**, then **Download JSON**.
-5. Review and share `jira-trim-diagnostics.json`. Closing/reloading Settings loses the in-memory capture handle.
+**Permission change:** this diagnostic build adds the required Chrome `debugger` permission. Chrome does not allow it to be optional. Attaching also shows Chrome's own warning; enterprise policy or another debugger may prevent source collection. The recorder attaches only after measurement, on explicit review of consented marked targets—not at startup, when opening the dock or during recording.
 
-The report contains censored timing, state and anonymous field metadata—not labels, values, field IDs, issue URLs, account data, raw DOM or saved rules. Limits and truncation are explicit; short transitions can fall between 250 ms samples. See [the diagnostic contract](docs/passive-diagnostics.md).
+1. Update in the **same installation folder**, reload the extension in `chrome://extensions`, and reload Jira tabs. Review any Chrome permission notice.
+2. Open **Options/Settings directly** from Chrome's extension management or its icon's context menu. Avoid the normal popup during measurement: it can force an apply and mask the behavior under investigation.
+3. Under **Session diagnostics**, refresh the approved tab list, select your Jira tab and choose **Open recorder**. The bottom dock opens in Ready; no recording has started yet.
+4. In Jira, choose **Start 30 s recording**, reproduce the problem, then **Stop**, or wait for the automatic 30-second limit. Unsupported APIs, hidden intervals and observation limits are reported explicitly. This is an instrumented observation, not a controlled benchmark.
+5. For block-specific evidence, check the single **Send diagnostics** checkbox. Choose an investigation intent, **Mark a target**, optionally adjust Wider/Narrower, enter a literal **Comment**, then **Add target**. This can be done after Stop. Selecting a native Expand button does not activate it; a comment requesting expanded-by-default behavior is only an annotation, not a new rule.
+6. Choose **Review & export**. With consented marks, the extension attempts bounded post-recording collection of associated already-loaded external JavaScript. Missing, blocked, stale or oversized sources are explicit states; listener association does not establish a cause of slowness or exact React component ownership.
+7. A **private extension tab** shows the exact JSON, comments and complete included source files. Review the content, then choose **Download JSON**. The fresh-authorized download uses the same immutable bytes as the preview. Attach `jira-trim-session-diagnostics.json` manually to your conversation if you intend to share it.
+
+Ordinary metrics-only review needs neither the checkbox nor marks and does not attach a debugger. The checkbox gates the complete marked-target package—bounded structure/spacing, eligible literal numeric custom-field keys, comments and available linked JS—not separate technical sub-options. Withdrawing it clears marks and revokes existing review/export eligibility without deleting the stopped numeric measurement.
+
+**Comments and JavaScript are not anonymous.** Source can contain internal names or embedded confidential data. Numeric/structural telemetry excludes page text, input values, arbitrary identifiers, issue URLs and saved rules; this does not censor deliberately supplied comments or source code. There is no upload receiver. Downloaded files remain under your control; do not share secrets.
+
+The active capture/annotation lifetime is at most five minutes from Start. Limits include eight marks, a ten-second source attempt, eight complete files, 4,000,000 UTF-8 bytes per file, 8,000,000 source bytes total and 12,000,000 encoded packet bytes. Oversized files are omitted whole, never presented as complete fragments. A collection result is not proof of detachment: review stays blocked while native debugger cleanup is pending. See [the complete session contract](docs/session-diagnostics.md).
+
+The older schema-v1 **Basic metrics (legacy)** controls remain in Settings, with their original censored timing/anonymous field report and no source collection or target comments. See [the passive diagnostic contract](docs/passive-diagnostics.md). Both recorder paths preserve Compact/Custom/Show all, saved configuration and native editing.
 
 ## Three modes
 
@@ -75,7 +85,7 @@ The images show the **actual unpacked extension on a clearly labeled synthetic J
 
 ## Privacy and permissions
 
-Only `storage`, `scripting` and `activeTab` are required. HTTP(S) host access is **optional, requested per configured origin**. Chrome grants origin-wide access; the extension additionally enforces configured path boundaries and page scope. No default all-site grant is shipped.
+Required API permissions are `storage`, `scripting`, `activeTab` and, starting with this diagnostic build, `debugger`. Debugger attachment is explicit, post-measurement and restricted to the approved selected document. HTTP(S) host access remains **optional, requested per configured origin**. Chrome grants origin-wide access; the extension additionally enforces configured path boundaries and page scope. No default all-site grant is shipped.
 
 Rules, site scopes and labels stay in `chrome.storage.local`; there is no Jira API, AI provider, analytics endpoint or backend. Cosmetic hiding is **not redaction or access control**. See [PRIVACY.md](PRIVACY.md).
 
@@ -83,7 +93,7 @@ Rules, site scopes and labels stay in `chrome.storage.local`; there is no Jira A
 
 - Authenticated real Jira acceptance and native site-permission approval remain manual checks. Supplied workplace HTML/screenshots are never committed. Browser test copies pregrant only their synthetic localhost origin.
 - The actual **native Alt+Q accelerator** is exercised in headful Linux Chromium under an isolated Xvfb display using XTest—not by calling the command callback or a page key handler. This does not establish behavior under every OS, keyboard layout or shortcut conflict.
-- Unique stable test IDs/IDs are preferred. Unsafe/ambiguous targets fail open. Anonymous button-group rules are bounded to 2–6 members, six ancestor edges/member and 80 elements; shape/member drift invalidates them.
+- The hiding editor prefers unique stable test IDs/IDs; unsafe/ambiguous hide targets fail open. The diagnostic picker can mark unsafe identifiers for read-only evidence without creating a hiding rule. Anonymous button-group rules are bounded to 2–6 members, six ancestor edges/member and 80 elements; shape/member drift invalidates them.
 - Empty detection is conservative and restricted to recognized Jira fields. Unknown custom widget/placeholder structures may stay visible rather than risk hiding data. No global rule interprets every word `None` as blank.
 - Cross-origin iframe interiors and closed shadow roots are not traversed. Jira updates can change identities/structure; recreate stale rules where needed.
 - Delayed mounts are handled with bounded coalescing; later mutations do not restart the queued deadline. Completely flicker-free first paint is not guaranteed.
@@ -101,6 +111,6 @@ npm run test:native
 npm run package
 ```
 
-Browser commands accept `CHROMIUM_PATH=/absolute/path/to/chrome`. Native testing requires Linux, Python 3, Xvfb and libXtst; run it through `npm run test:native` to get an isolated display. CI pins a Playwright-supported Ubuntu runner and installs those test-only OS dependencies. ZIP packaging uses Python 3's standard library and writes `dist/jira-trim-0.4.0.zip`.
+Browser commands accept `CHROMIUM_PATH=/absolute/path/to/chrome`. Native testing requires Linux, Python 3, Xvfb and libXtst; run it through `npm run test:native` to get an isolated display. CI pins a Playwright-supported Ubuntu runner and installs those test-only OS dependencies. ZIP packaging uses Python 3's standard library and writes `dist/jira-trim-0.5.0.zip`.
 
 See [architecture](docs/architecture.md), [mode protocol](docs/mode-protocol.md), [approved requirements](docs/modes-and-jira-contracts.md) and [contribution guidance](CONTRIBUTING.md). Jira Trim is independent and is not affiliated with or endorsed by Atlassian.
