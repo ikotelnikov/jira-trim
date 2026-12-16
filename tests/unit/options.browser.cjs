@@ -50,7 +50,7 @@ test('onboarding asks for only the approved origin on a click and can disable or
   assert.equal(await page.getByRole('button',{name:'Approve and add site',exact:true}).count(),1);
   assert.match(await page.getByTestId('trim-sites').textContent(),/No approved sites yet/);
   await page.getByTestId('trim-base-url').fill('https://user@jira.example');await page.getByTestId('trim-add-site').click();
-  assert.match(await page.getByRole('status').textContent(),/Enter an http\(s\) URL without credentials/);
+  assert.match(await page.locator('#status[role="status"]').textContent(),/Enter an http\(s\) URL without credentials/);
   assert.equal(await page.evaluate(()=>requests.length),0);
   await page.getByTestId('trim-base-url').fill('https://jira.example:8443/jira/');
   await page.getByTestId('trim-add-site').click();

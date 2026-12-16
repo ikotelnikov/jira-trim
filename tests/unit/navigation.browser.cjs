@@ -116,6 +116,9 @@ test('navigation back during a held context read cannot open against an unreconc
     assert.match(response.error,/reopen|again/i);
     assert.deepEqual(await page.evaluate(()=>probe.events),[]);
     assert.deepEqual(await page.evaluate(()=>send('JIRA_TRIM_EDIT')),{ok:true});
+    // Queue a genuine host mutation: editor-root insertion is intentionally filtered.
+    // Keep the delayed native callback assertion rather than relying on our own UI.
+    await page.evaluate(()=>document.getElementById('value').firstChild.data+=' ');
     await reconcile(page,'mutation');
     assert.equal(await page.getByTestId('trim-toolbar').count(),1);
   } finally {await page.close();}
