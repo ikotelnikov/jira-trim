@@ -89,7 +89,7 @@ test('real Chrome modules: passive Ready → explicit Start → native unsafe pi
     assert.equal(await page.evaluate(()=>calls.filter(m=>m.type.endsWith('_COLLECT')).length),1);assert.equal(await page.evaluate(()=>calls.some(m=>m.type.endsWith('_PREVIEW'))),false);
     assert.equal(await page.evaluate(()=>closedRoot.textContent.includes('RAW_SOURCE_CANARY')),false);assert.equal(await page.evaluate(()=>window.executed),undefined);
     const before=await page.evaluate(()=>JSON.stringify(report().report.measurement));await page.evaluate(()=>{document.querySelector('#gap').append(document.createElement('span'));legacyReport.stats.applies=999});await page.waitForTimeout(150);assert.equal(await page.evaluate(()=>JSON.stringify(report().report.measurement)),before);
-    const artifacts=path.join(process.env.TMPDIR||'/root/.hermes/cache/scratch','diagnostics-controller');fs.mkdirSync(artifacts,{recursive:true});await page.screenshot({path:path.join(artifacts,'synthetic-stopped-controller.png')});
+    const artifacts=path.resolve(__dirname,'../../test-results/diagnostics-controller');fs.mkdirSync(artifacts,{recursive:true});await page.screenshot({path:path.join(artifacts,'synthetic-stopped-controller.png')});
     await control(page,'Close');assert.deepEqual(await page.evaluate(()=>({open:controller.isOpen,capture:controller.hasCapture,timers:liveTimers.size,observers:liveObservers.size,frames:liveFrames.size})),{open:false,capture:false,timers:0,observers:0,frames:0});
   });
 });
